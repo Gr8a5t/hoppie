@@ -25,7 +25,7 @@ Goal: repo is ready for the coding agent.
 ## Phase 1: Summon 🎹
 Goal: Hoppie appears on demand, over any app.
 
-- [ ] **1.1 Tray icon.** Menu items: "Show Hoppie" and "Quit".
+- [x] **1.1 Tray icon.** Menu items: "Show Hoppie" and "Quit".
 - [ ] **1.2 Bubble window.** About 120x120 px, frameless, transparent, always-on-top, hidden from taskbar, not resizable, bottom-right of screen. Starts hidden. Placeholder 🤖 icon.
 - [ ] **1.3 Global hotkey.** Use `tauri-plugin-global-shortcut`. Default Ctrl+Space (fallback Ctrl+Alt+H if it clashes with the input switcher). Pressing it shows the bubble, pressing again or Esc hides it.
   - Logic lives in `showBubble()` / `hideBubble()` so other triggers can call them later.
