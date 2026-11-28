@@ -20,7 +20,7 @@ Goal: repo is ready for the coding agent.
   - Done when: hotkey can be changed in one place.
 - [x] **0.4 Logging.** Set up `tracing` + `tracing-appender` writing to `~/.local/state/hoppie/logs/`, daily rotation, keep 7 days, debug off by default. Add request IDs.
   - Done when: starting the app writes a log line to the file, and no secrets or private data appear in it.
-- [ ] **0.5 Baseline RAM.** Measure idle RAM of the starter app and record it in `docs/decisions/ram-baseline.md`.
+- [x] **0.5 Baseline RAM.** Measure idle RAM of the starter app and record it in `docs/decisions/ram-baseline.md`.
 
 ## Phase 1: Summon 🎹
 Goal: Hoppie appears on demand, over any app.
