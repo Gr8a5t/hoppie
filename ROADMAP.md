@@ -18,7 +18,7 @@ Goal: repo is ready for the coding agent.
   - Done when: the app still builds, and every folder in the structure exists.
 - [x] **0.3 Config.** Add `config.rs` with the hotkey constant and feature flags (wake word, vision, MCP all `false`).
   - Done when: hotkey can be changed in one place.
-- [ ] **0.4 Logging.** Set up `tracing` + `tracing-appender` writing to `~/.local/state/hoppie/logs/`, daily rotation, keep 7 days, debug off by default. Add request IDs.
+- [x] **0.4 Logging.** Set up `tracing` + `tracing-appender` writing to `~/.local/state/hoppie/logs/`, daily rotation, keep 7 days, debug off by default. Add request IDs.
   - Done when: starting the app writes a log line to the file, and no secrets or private data appear in it.
 - [ ] **0.5 Baseline RAM.** Measure idle RAM of the starter app and record it in `docs/decisions/ram-baseline.md`.
 
