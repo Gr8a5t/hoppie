@@ -1,0 +1,118 @@
+# ROADMAP.md — Hoppie
+
+> Read `HOPPIE.md` first. This file tracks milestones and status.
+> Rule: finish and test each milestone before starting the next. Order matters: voice before tools, tools before memory, memory before proactive.
+
+**Status key:** `[ ]` not started · `[~]` in progress · `[x]` done and tested
+
+**Current step: Phase 0, Milestone 0.1**
+
+---
+
+## Phase 0: Foundation 🏗️
+Goal: repo is ready for the coding agent.
+
+- [ ] **0.1 Scaffold.** Tauri v2 + React + TypeScript via `create-tauri-app` (project name `hoppie`). Add a `README.md` with Ubuntu setup steps.
+  - Done when: `npm run tauri dev` opens a window, and `npm run tauri build` succeeds.
+- [x] **0.2 Folder skeleton.** Create the folder structure from `HOPPIE.md` section 7, with empty module stubs and `docs/decisions/`.
+  - Done when: the app still builds, and every folder in the structure exists.
+- [x] **0.3 Config.** Add `config.rs` with the hotkey constant and feature flags (wake word, vision, MCP all `false`).
+  - Done when: hotkey can be changed in one place.
+- [ ] **0.4 Logging.** Set up `tracing` + `tracing-appender` writing to `~/.local/state/hoppie/logs/`, daily rotation, keep 7 days, debug off by default. Add request IDs.
+  - Done when: starting the app writes a log line to the file, and no secrets or private data appear in it.
+- [ ] **0.5 Baseline RAM.** Measure idle RAM of the starter app and record it in `docs/decisions/ram-baseline.md`.
+
+## Phase 1: Summon 🎹
+Goal: Hoppie appears on demand, over any app.
+
+- [ ] **1.1 Tray icon.** Menu items: "Show Hoppie" and "Quit".
+- [ ] **1.2 Bubble window.** About 120x120 px, frameless, transparent, always-on-top, hidden from taskbar, not resizable, bottom-right of screen. Starts hidden. Placeholder 🤖 icon.
+- [ ] **1.3 Global hotkey.** Use `tauri-plugin-global-shortcut`. Default Ctrl+Space (fallback Ctrl+Alt+H if it clashes with the input switcher). Pressing it shows the bubble, pressing again or Esc hides it.
+  - Logic lives in `showBubble()` / `hideBubble()` so other triggers can call them later.
+  - Done when: works while a browser is focused, on an Xorg session.
+- [ ] **1.4 Bubble states.** idle, listening, thinking, speaking. UI only displays state received from Rust events.
+- [ ] **1.5 CLI trigger.** `hoppie --listen` summons the bubble (universal fallback for Wayland).
+- [ ] **1.6 RAM check.** Idle RAM is the total of the `hoppie` process plus the WebKit processes (`WebKitWebProcess`, `WebKitNetworkProcess`). The target is set after the baseline measured in milestone 0.5. Idle CPU stays about 0%. Measure and record idle RAM with the bubble hidden.
+
+## Phase 2: Voice loop 🎙️
+Goal: you talk, Hoppie answers.
+
+- [ ] **2.1 Mic capture** while the key is held (PipeWire/PulseAudio). Audio is never written to logs.
+- [ ] **2.2 STT provider trait + one cloud implementation.** Your speech appears as text.
+- [ ] **2.3 LLM provider trait + one cloud implementation.** Text in, reply out. Dev key from `.env`.
+- [ ] **2.4 TTS provider trait + one cloud implementation.** Hoppie speaks the reply.
+- [ ] **2.5 Streaming + latency tuning.** Stream every stage. Target first spoken word under 1.5 s.
+- [ ] **2.6 Offline handling.** Friendly spoken/visual message when there is no internet.
+- [ ] **2.7 RAM + data usage check.**
+
+## Phase 3: Agent and tools ⚙️
+Goal: Hoppie can do things, safely.
+
+- [ ] **3.1 Tool registry.** Each tool defines name, description, input schema, risk level, handler.
+- [ ] **3.2 Agent loop.** Tiny version (about 100 lines): LLM asks for tool, we run it, feed result back, repeat until done. Test with a fake LLM.
+- [ ] **3.3 Safety gate.** Reads the risk level. `read` runs automatically, `write` and `destructive` ask for confirmation. No bypass.
+- [ ] **3.4 Action log** in SQLite (tool, timestamp, summary, confirmed or not, undo info where possible).
+- [ ] **3.5 First tools:** `search_files`, `open_file`.
+  - Done when: "Open my OS slides" works, and risky actions ask first.
+- [ ] **3.6 Security review** of safety gate and file tools (planner reviews).
+
+## Phase 4: Student brain 🎓
+Goal: Hoppie remembers your academic world.
+
+- [ ] **4.1 SQLite + migrations.**
+- [ ] **4.2 Courses and deadlines tables.** Tools: `add_deadline`, `get_deadlines`.
+- [ ] **4.3 File index.** Index only folders the student picks. Use inotify events, low priority, no full rescans.
+- [ ] **4.4 Memory of what you studied** (short summaries).
+  - Done when: "What's due this week?" is answered from memory.
+- [ ] **4.5 Calendar import** (Google Calendar, read only).
+
+## Phase 5: Proactive 🔔
+Goal: Hoppie speaks up first, within limits.
+
+- [ ] **5.1 Scheduler** on a slow timer (about every 15 min) or on events.
+- [ ] **5.2 Nudge rules** (deadline tomorrow and file untouched, lecture soon).
+- [ ] **5.3 Quiet hours + "not now" button.**
+- [ ] **5.4 Chattiness dial** in settings.
+- [ ] **5.5 CPU/RAM check** while idle.
+
+## Phase 6: Backend ☁️
+Goal: safe to share with other people.
+
+- [ ] **6.1 Laravel API** (`laravel new hoppie-api`, no starter kit) that proxies LLM/STT/TTS so no keys live in the app.
+- [ ] **6.2 Accounts and auth.**
+- [ ] **6.3 Usage limits per user and plan.**
+- [ ] **6.4 Billing.**
+- [ ] **6.5 Remove all dev keys from the app.** Verify with a search of the built binary and repo.
+
+## Phase 7: Senses 👀
+Goal: Hoppie understands what is on screen.
+
+- [ ] **7.1 Screen text via AT-SPI.**
+- [ ] **7.2 Portal screenshots + vision fallback** (only on request, downscaled).
+- [ ] **7.3 Wake word "Hey Hoppie"** as an optional setting. Calls the same `summon` event as the hotkey.
+- [ ] **7.4 Data-saver mode** (shorter audio, cached answers, fewer proactive checks).
+
+## Phase 8: Ship 🚀
+Goal: real students using it.
+
+- [ ] **8.1 Wayland support and fallbacks.**
+- [ ] **8.2 Packaging:** `.deb` (main) + AppImage (fallback). Test on a clean VM.
+- [ ] **8.3 Beta with 10 Lincoln students.** Ask: "What is the most annoying thing about managing your school week on your laptop?"
+- [ ] **8.4 Fix what hurts.**
+- [ ] **8.5 Windows port** (WebView2, UI Automation) behind `platform/`.
+
+---
+
+## Standing rules (every phase)
+
+- One milestone per brief. Each brief has **Do / Don't / Done when / Report back**.
+- Done means tested. Run it and report real results.
+- Idle RAM is the total of the `hoppie` process plus the WebKit processes (`WebKitWebProcess`, `WebKitNetworkProcess`). The target is set after the baseline measured in milestone 0.5. Idle CPU stays about 0%. Measure idle RAM at the end of every phase. If it exceeds the target, stop and fix.
+- Log decisions in `docs/decisions/`.
+- Security-sensitive work (key storage, file actions, safety gate) goes to the planner for review.
+- Unfinished features stay behind feature flags in `config.rs`.
+- Update the status boxes in this file when a milestone is finished.
+
+## Change log
+
+- Initial roadmap created.

@@ -1,0 +1,147 @@
+# HOPPIE.md — Master Context
+
+> Read this file fully before every task. If a task conflicts with this file, stop and ask.
+
+## 1. Vision
+
+Hoppie is a proactive, voice-first desktop AI companion that understands a user's digital environment, remembers context, and executes tasks across applications through natural conversation.
+
+**Niche:** university students. Hoppie is the agent that runs the *logistics* of student life (deadlines, files, reminders, admin chores) so students can focus on learning.
+
+**Positioning:** study tools like NotebookLM help you understand material. Hoppie handles everything around it. It is not a chat window. It is closer to Siri/Alexa, but it can see, remember, and act.
+
+**Differentiators:** persistent memory, screen awareness, actions across apps, proactive nudges.
+
+## 2. Platform
+
+- **Linux first** (Ubuntu, Xorg/X11 session for development). Windows later.
+- Wayland is a known limitation (global hotkeys, overlays, screen capture). Handle after X11 works, with fallbacks (CLI trigger, XDG portals).
+- Minimum supported: Ubuntu 22.04+.
+
+## 3. Stack
+
+| Layer | Choice |
+|---|---|
+| Desktop shell | Tauri v2 (Rust core) |
+| UI | React + TypeScript (thin: bubble + settings only) |
+| Voice trigger | Push-to-talk hotkey (wake word is out of scope for now) |
+| Speech-to-text / text-to-speech | Cloud APIs behind provider traits (local opt-in later) |
+| Brain | Cloud LLM with tool calling (plain function calling for v1) |
+| Local data | SQLite (+ sqlite-vec later) |
+| Logging | Rust `tracing` + `tracing-appender` |
+| Backend | Laravel (later phase): auth, billing, LLM proxy that hides API keys |
+
+## 4. Hard Rules
+
+1. **Low compute.** Idle RAM is the total of the `hoppie` process plus the WebKit processes (`WebKitWebProcess`, `WebKitNetworkProcess`). The target is set after the baseline measured in milestone 0.5. Idle CPU stays about 0%. Measure RAM at the end of every phase. If it creeps past the target, stop and fix before adding features.
+2. **Be idle by default.** No always-on mic. No polling loops. Use events (inotify, timers on slow intervals). The window stays hidden when not in use.
+3. **No API keys in the app.** Dev keys live in a local `.env` that is gitignored. Production calls go through the Laravel proxy.
+4. **Local data is SQLite only.** No other databases.
+5. **Cloud does the heavy lifting.** Do not run LLMs or heavy models locally.
+6. **Student data stays local where possible.** Cloud calls send the minimum needed.
+7. **One milestone at a time.** Never build ahead of the current brief.
+8. **No extra dependencies** without a short note in `docs/decisions/` explaining why.
+
+## 5. Safety Rules
+
+Every tool declares a **risk level**:
+
+| Level | Examples | Behavior |
+|---|---|---|
+| `read` | search files, list deadlines, open a file | Runs automatically |
+| `write` | create or move files, edit calendar | Asks the user to confirm |
+| `destructive` | delete, send email, overwrite | Always asks, and is logged with undo info where possible |
+
+- All tool calls pass through the `safety/` layer. **No tool may bypass it.**
+- The LLM is never trusted to police itself. Our code sits between "model asked" and "it happened."
+- Every executed tool call is written to the **action log** (SQLite) with: tool, timestamp, summary, whether the user confirmed.
+- Academic integrity: Hoppie organizes, reminds, and teaches. It never writes a student's assignments.
+
+## 6. Architecture Rules
+
+1. **Triggers are plugs.** Hotkey, tray, CLI flag, and a future wake word all emit one `summon` event. They call `showBubble()` / `hideBubble()` and nothing else.
+2. **Providers sit behind interfaces.** STT, LLM, and TTS each get a trait. Swapping vendors is a config change.
+3. **Tools are self-contained modules.** Each tool defines: name, description, input schema, risk level, handler. A registry loads them. Adding a feature means adding one file.
+4. **The agent is the loop; the LLM is the brain.** `providers/llm/` only talks to the model API. `agent/` runs the loop: send request and tools to the LLM, run the requested tool, feed the result back, repeat until done. Keep v1 of `agent/` tiny (about 100 lines).
+5. **Safety is a gate, not a habit.** See section 5.
+6. **The Rust core owns the pipeline. The UI is a thin view.** The bubble only displays state (idle, listening, thinking, speaking) received as events.
+7. **OS-specific code lives behind `platform/`.** Linux now, Windows later. Nothing outside `platform/` should know which OS it is on.
+8. **Feature flags in `config.rs`.** Unfinished features (wake word, vision, MCP) stay switched off.
+
+## 7. Folder Structure
+
+```
+hoppie/
+├── HOPPIE.md              ← this file
+├── ROADMAP.md             ← milestones + status
+├── docs/decisions/        ← one short note per big decision
+├── src/                   ← React/TS UI (thin)
+│   ├── windows/bubble/    ← bot icon + states
+│   ├── windows/settings/
+│   └── ipc/               ← typed calls/events to Rust
+└── src-tauri/src/         ← Rust core
+    ├── triggers/          ← hotkey.rs, tray.rs, cli.rs (later: wakeword.rs)
+    ├── audio/             ← capture, playback
+    ├── providers/
+    │   ├── stt/           ← trait + implementations
+    │   ├── llm/
+    │   └── tts/
+    ├── agent/             ← the loop: think → tool → result → repeat
+    ├── tools/             ← one file per tool + registry.rs
+    ├── safety/            ← risk levels, confirmations, action log
+    ├── memory/            ← SQLite, migrations, queries
+    ├── logging/           ← tracing setup, rotation, redaction
+    ├── proactive/         ← scheduler, nudge rules (later)
+    ├── platform/          ← linux/ now, windows/ later
+    ├── events.rs          ← internal event bus
+    └── config.rs          ← hotkey, provider choice, feature flags
+```
+
+## 8. Logging Rules
+
+Two separate logs:
+
+1. **System/error log** (for debugging)
+   - Plain rotating files in `~/.local/state/hoppie/logs/`. Rotate daily, keep about 7 days.
+   - Levels: `error`, `warn`, `info`, `debug` (debug is off by default, toggle in settings).
+   - Log at boundaries: trigger fired, STT start/end, LLM call start/end, tool run, errors.
+   - Every voice command gets a short **request ID** so it can be traced through the whole pipeline.
+2. **Action log** (for user trust): lives in SQLite under `safety/`. See section 5.
+
+**Never log:** API keys or tokens, raw audio, screen contents or screenshots, full transcripts, file contents. Log metadata only (for example "STT took 420 ms").
+
+Logging must stay off the hot path so idle RAM and CPU stay near zero.
+
+## 9. Pipeline
+
+```
+Trigger → Capture → STT → Context build → LLM + Tools (agent loop) → Safety gate → Action → TTS → Speaker
+                                ↑                      ↓
+                        Screen context (later)    SQLite memory
+```
+
+- Local: trigger, mic capture, context build, tools, safety, memory.
+- Cloud: STT, LLM, TTS.
+- Stream every stage. Target first spoken word in under 1.5 seconds.
+- Proactive pipeline (later) is separate and light: scheduler or inotify event → check SQLite → decide if worth interrupting → notification or short voice nudge.
+
+## 10. Out of Scope (for now)
+
+Wake word, vision/screenshots, AT-SPI screen reading, MCP, Windows support, Wayland polish, local STT/LLM/TTS, payments, multi-device sync. Do not build these until the roadmap reaches them.
+
+## 11. How to Work (rules for the coding agent)
+
+- Read this file before every task.
+- Each brief has: **Do**, **Don't**, **Done when**, **Report back**. Follow it exactly.
+- Do only what the brief says. Do not add features, libraries, or refactors on your own.
+- Done means tested. Run it and report real results, not guesses.
+- If you pick a library or change approach, add a short note in `docs/decisions/`.
+- Never hardcode secrets. Never skip the safety gate. Never log private data.
+- Security-sensitive code (key storage, file actions, safety gate) will be reviewed by the planner before the next milestone starts.
+- If something in the brief is unclear or conflicts with this file, ask instead of guessing.
+
+
+
+## 12. Current Status
+
+See `ROADMAP.md`. Current step: **Phase 0, scaffold the Tauri + React/TS app.**
