@@ -12,7 +12,7 @@ pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(app, &[&show, &quit])?;
 
     TrayIconBuilder::with_id("hoppie")
-        .icon(tauri::include_image!("icons/32x32.png"))
+        .icon(tauri::include_image!("../src/assets/mascot/tray.png"))
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show-hoppie" => {

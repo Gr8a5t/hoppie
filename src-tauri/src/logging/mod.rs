@@ -28,16 +28,17 @@ impl LogWorker {
     }
 }
 
-pub(crate) fn init() -> Result<Arc<LogWorker>, Box<dyn Error>> {
+pub(crate) fn init(prefix: &'static str) -> Result<Arc<LogWorker>, Box<dyn Error>> {
     let directory = platform::state_home()?.join("hoppie/logs");
     fs::create_dir_all(&directory)?;
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
-        .filename_prefix("hoppie")
+        .filename_prefix(prefix)
         .filename_suffix("log")
         .build(&directory)?;
     let logs = DailyLogs {
         appender,
+        prefix,
         directory: directory.clone(),
         retention_day: None,
     };
@@ -81,6 +82,7 @@ pub(crate) fn init() -> Result<Arc<LogWorker>, Box<dyn Error>> {
 // when reopening it. Prune after writing so same-day restarts keep seven files.
 struct DailyLogs {
     appender: RollingFileAppender,
+    prefix: &'static str,
     directory: PathBuf,
     retention_day: Option<u64>,
 }
@@ -95,7 +97,7 @@ impl Write for DailyLogs {
         let written = self.appender.write(buf)?;
         if self.retention_day != Some(day) {
             self.retention_day = Some(day);
-            if let Err(error) = prune_old_logs(&self.directory) {
+            if let Err(error) = prune_old_logs(&self.directory, self.prefix) {
                 eprintln!("Could not prune Hoppie logs: {error}");
             }
         }
@@ -107,15 +109,15 @@ impl Write for DailyLogs {
     }
 }
 
-fn prune_old_logs(directory: &Path) -> io::Result<()> {
+fn prune_old_logs(directory: &Path, prefix: &str) -> io::Result<()> {
     let mut files = Vec::new();
+    let pattern = format!("{prefix}.0000-00-00.log");
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name();
-        let pattern = b"hoppie.0000-00-00.log";
         let bytes = name.as_encoded_bytes();
         if bytes.len() == pattern.len()
-            && bytes.iter().zip(pattern).all(|(&ch, &p)| {
+            && bytes.iter().zip(pattern.bytes()).all(|(&ch, p)| {
                 if p == b'0' {
                     ch.is_ascii_digit()
                 } else {

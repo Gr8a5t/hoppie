@@ -67,6 +67,7 @@ Every tool declares a **risk level**:
 6. **The Rust core owns the pipeline. The UI is a thin view.** The bubble only displays state (idle, listening, thinking, speaking) received as events.
 7. **OS-specific code lives behind `platform/`.** Linux now, Windows later. Nothing outside `platform/` should know which OS it is on.
 8. **Feature flags in `config.rs`.** Unfinished features (wake word, vision, MCP) stay switched off.
+9. Never create a webview in the daemon process. The UI runs in a separate short-lived process that exits when dismissed.
 
 ## 7. Folder Structure
 

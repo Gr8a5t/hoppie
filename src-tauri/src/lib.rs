@@ -10,42 +10,51 @@ mod providers;
 mod safety;
 mod tools;
 mod triggers;
+mod ui_process;
 
 use std::sync::Arc;
 use tauri::{Manager, RunEvent};
-
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
+use ui_process::{Launch, UiSupervisor};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let log_worker = logging::init().expect("failed to initialize Hoppie logging");
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            events::listen_for_summon(app.handle());
+    let ui_mode = std::env::args().skip(1).any(|arg| arg == "--ui");
+    let prefix = if ui_mode { "hoppie-ui" } else { "hoppie" };
+    let log_worker = logging::init(prefix).expect("failed to initialize Hoppie logging");
+    let supervisor = (!ui_mode).then(|| Arc::new(UiSupervisor::default()));
+    let builder = tauri::Builder::default();
+    let builder = if let Some(children) = supervisor.clone() {
+        builder.setup(move |app| {
+            events::listen_for_summon(app.handle(), children);
             triggers::tray::install(app.handle())?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![greet])
+    } else {
+        let launch = Launch::from_env();
+        let parent = std::env::var(ui_process::PARENT_PID)
+            .ok()
+            .and_then(|pid| pid.parse().ok());
+        let worker = Arc::clone(&log_worker);
+        platform::watch_ui_parent(parent, move || {
+            tracing::info!("UI parent exited");
+            worker.shutdown();
+            std::process::exit(0);
+        });
+        builder
+            .invoke_handler(tauri::generate_handler![events::image_decoded])
+            .setup(move |app| Ok(events::create_ui_window(app.handle(), launch)?))
+    };
+    let app = builder
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
     app.manage(log_worker);
-    let mut quitting = false;
     app.run(move |app, event| match event {
-        RunEvent::ExitRequested {
-            code: None, api, ..
-        } if !quitting => api.prevent_exit(),
-        RunEvent::ExitRequested {
-            code: Some(0), api, ..
-        } => {
-            if let Some(window) = app.get_webview_window(events::WINDOW_LABEL) {
-                // Finish the normal window destruction path before the event loop exits.
-                if window.destroy().is_ok() {
-                    quitting = true;
+        RunEvent::ExitRequested { code, api, .. } => {
+            if let Some(children) = &supervisor {
+                if code.is_none() {
+                    api.prevent_exit();
+                } else if let Err(error) = children.shutdown() {
+                    tracing::error!(%error, "Could not stop UI process");
                     api.prevent_exit();
                 }
             }

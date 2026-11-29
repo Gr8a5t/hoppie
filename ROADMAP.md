@@ -26,7 +26,10 @@ Goal: repo is ready for the coding agent.
 Goal: Hoppie appears on demand, over any app.
 
 - [x] **1.1 Tray icon.** Menu items: "Show Hoppie" and "Quit".
-- [ ] **1.2 Bubble window.** About 120x120 px, frameless, transparent, always-on-top, hidden from taskbar, not resizable, bottom-right of screen. Starts hidden. Placeholder 🤖 icon.
+- [x] **1.1b Two-process UI.** The tray daemon spawns one short-lived `hoppie --ui` child. Verified daemon memory across five open/close cycles and child cleanup on Quit and on daemon loss. [Measurements](docs/decisions/two-process-ui.md)
+- [x] **1.2 Bubble window.** Show Hoppie reveals a fixed 160×160 logical-pixel window after the centered 112 px mascot decodes. The bubble floats 24 logical px from the primary work area's bottom-right edges, with a transparent background, no frame, shadow, or taskbar entry. Esc closes the UI process.
+- [x] **1.2c Bubble corner.** Default to the top-right corner of the primary monitor’s work area, with 24 logical px of clearance below the top bar and from the right edge. All four corners are tested at 1× and 2×.
+- [x] **1.2d Remove the unused Tauri opener plugin.** Verified a warning-free build and passing Rust tests. Show Hoppie opens the bubble and Esc closes it.
 - [ ] **1.3 Global hotkey.** Use `tauri-plugin-global-shortcut`. Default Ctrl+Space (fallback Ctrl+Alt+H if it clashes with the input switcher). Pressing it shows the bubble, pressing again or Esc hides it.
   - Logic lives in `showBubble()` / `hideBubble()` so other triggers can call them later.
   - Done when: works while a browser is focused, on an Xorg session.

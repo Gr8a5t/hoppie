@@ -1,5 +1,17 @@
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Space";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BubbleCorner {
+    TopRight,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
+}
+
+pub const DEFAULT_BUBBLE_CORNER: BubbleCorner = BubbleCorner::TopRight;
+/// Distance from the edges of the monitor's work area, in logical pixels.
+pub const BUBBLE_MARGIN_PX: f64 = 24.0;
+
 pub const WAKE_WORD_ENABLED: bool = false;
 pub const VISION_ENABLED: bool = false;
 pub const MCP_ENABLED: bool = false;

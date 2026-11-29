@@ -1,48 +1,152 @@
-use tauri::{AppHandle, Listener, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use std::{io, sync::Arc, time::Instant};
+use tauri::{
+    AppHandle, Listener, LogicalPosition, LogicalSize, Manager, PhysicalRect, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
-use crate::logging::new_request_id;
+use crate::{
+    config::{BUBBLE_MARGIN_PX, BubbleCorner, DEFAULT_BUBBLE_CORNER},
+    logging::new_request_id,
+    ui_process::{Launch, UiSupervisor},
+};
 
 pub(crate) const SUMMON: &str = "summon";
-pub(crate) const WINDOW_LABEL: &str = "main";
 
-pub(crate) fn listen_for_summon(app: &AppHandle) {
-    let handle = app.clone();
+pub(crate) fn listen_for_summon(app: &AppHandle, supervisor: Arc<UiSupervisor>) {
     app.listen(SUMMON, move |_| {
         let request_id = new_request_id();
-        if let Err(error) = show_bubble(&handle, &request_id) {
-            tracing::error!(%request_id, %error, "Could not show Hoppie");
+        if let Err(error) = supervisor.show(&request_id) {
+            tracing::error!(%request_id, %error, "Could not launch UI process");
         }
     });
 }
 
-fn show_bubble(app: &AppHandle, request_id: &str) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
-        if window.is_minimized()? {
-            // GTK restores asynchronously and Tauri skips focus while still minimized.
-            let restored = window.clone();
-            let request_id = request_id.to_owned();
-            let listener = window.once("tauri://resize", move |_| {
-                if let Err(error) = restored.set_focus() {
-                    tracing::error!(%request_id, %error, "Could not focus restored window");
-                }
-            });
-            if let Err(error) = window.unminimize() {
-                window.unlisten(listener);
-                return Err(error);
-            }
-        }
-        return window.set_focus();
-    }
+const BUBBLE_SIZE: f64 = 160.0;
 
-    let window = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+fn bubble_position(
+    work_area: &PhysicalRect<i32, u32>,
+    window_size: LogicalSize<f64>,
+    scale_factor: f64,
+    corner: BubbleCorner,
+    margin: f64,
+) -> LogicalPosition<f64> {
+    let origin = work_area.position.to_logical::<f64>(scale_factor);
+    let area = work_area.size.to_logical::<f64>(scale_factor);
+    let left = origin.x + margin;
+    let top = origin.y + margin;
+    let right = origin.x + (area.width - window_size.width - margin).max(0.0);
+    let bottom = origin.y + (area.height - window_size.height - margin).max(0.0);
+    match corner {
+        BubbleCorner::TopRight => LogicalPosition::new(right, top),
+        BubbleCorner::TopLeft => LogicalPosition::new(left, top),
+        BubbleCorner::BottomRight => LogicalPosition::new(right, bottom),
+        BubbleCorner::BottomLeft => LogicalPosition::new(left, bottom),
+    }
+}
+
+pub(crate) struct Bubble {
+    created: Instant,
+    launch: Launch,
+}
+
+#[tauri::command]
+pub(crate) fn image_decoded(window: WebviewWindow, bubble: State<'_, Bubble>) -> tauri::Result<()> {
+    window.show()?;
+    window.set_focus()?;
+    tracing::info!(request_id = %bubble.launch.request_id,
+        created_to_shown_ms = bubble.created.elapsed().as_millis(),
+        elapsed_ms = bubble.launch.elapsed_ms(), "UI window ready: image shown");
+    Ok(())
+}
+
+pub(crate) fn create_ui_window(app: &AppHandle, launch: Launch) -> tauri::Result<()> {
+    let monitor = app
+        .primary_monitor()?
+        .ok_or_else(|| io::Error::other("no primary monitor"))?;
+    let scale_factor = monitor.scale_factor();
+    let corner = DEFAULT_BUBBLE_CORNER;
+    let position = bubble_position(
+        monitor.work_area(),
+        LogicalSize::new(BUBBLE_SIZE, BUBBLE_SIZE),
+        scale_factor,
+        corner,
+        BUBBLE_MARGIN_PX,
+    );
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Hoppie")
-        .inner_size(800.0, 600.0)
+        .inner_size(BUBBLE_SIZE, BUBBLE_SIZE)
+        // Equal limits lock the size. GTK's non-resizable mode substitutes a
+        // 200px natural size for this initially hidden webview on first map.
+        .min_inner_size(BUBBLE_SIZE, BUBBLE_SIZE)
+        .max_inner_size(BUBBLE_SIZE, BUBBLE_SIZE)
+        .position(position.x, position.y)
+        .visible(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
         .build()?;
-    window.on_window_event(|event| {
+    let created = Instant::now();
+    let request_id = launch.request_id.clone();
+    app.manage(Bubble { created, launch });
+    tracing::info!(%request_id, width_logical = BUBBLE_SIZE, height_logical = BUBBLE_SIZE,
+        scale_factor, ?corner, x_logical = position.x, y_logical = position.y, "Window created");
+    window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
-            tracing::info!(request_id = %new_request_id(), "Window destroyed");
+            tracing::info!(%request_id, "Window destroyed");
         }
     });
-    tracing::info!(%request_id, "Window created");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use BubbleCorner::*;
+    use tauri::{PhysicalPosition, PhysicalSize};
+
+    fn check_corners(scale: f64, margin: f64, cases: [(BubbleCorner, f64, f64); 4]) {
+        let area = PhysicalRect {
+            position: PhysicalPosition::new(-300, 40),
+            size: PhysicalSize::new(1920, 1000),
+        };
+        let window = LogicalSize::new(160.0, 100.0);
+        for (corner, x, y) in cases {
+            let position = bubble_position(&area, window, scale, corner, margin);
+            assert_eq!(
+                position,
+                LogicalPosition::new(x, y),
+                "{corner:?} at {scale}x"
+            );
+        }
+    }
+
+    #[test]
+    fn all_four_corners_at_1x() {
+        check_corners(
+            1.0,
+            24.0,
+            [
+                (TopRight, 1436.0, 64.0),
+                (TopLeft, -276.0, 64.0),
+                (BottomRight, 1436.0, 916.0),
+                (BottomLeft, -276.0, 916.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn all_four_corners_at_2x() {
+        check_corners(
+            2.0,
+            18.0,
+            [
+                (TopRight, 632.0, 38.0),
+                (TopLeft, -132.0, 38.0),
+                (BottomRight, 632.0, 402.0),
+                (BottomLeft, -132.0, 402.0),
+            ],
+        );
+    }
 }

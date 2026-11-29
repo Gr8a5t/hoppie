@@ -1,50 +1,44 @@
-import { useState } from "react";
-import reactLogo from "../../assets/react.svg";
-import { greet } from "../../ipc/greet";
+import { useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import mascot from "../../assets/mascot/mascot-512.webp";
 import "./App.css";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
-
-  async function submitGreeting() {
-    setGreetMsg(await greet(name));
-  }
-
-  return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submitGreeting();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
-  );
+function closeBubble() {
+  return getCurrentWindow().close();
 }
 
-export default App;
+async function showDecodedImage(image: HTMLImageElement) {
+  try {
+    await image.decode();
+    await invoke("image_decoded");
+  } catch {
+    // Release the hidden UI process so the next summon can retry.
+    await closeBubble();
+  }
+}
+
+export default function App() {
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        void closeBubble();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  return (
+    <img
+      src={mascot}
+      alt="Hoppie"
+      width={112}
+      height={112}
+      draggable={false}
+      onLoad={(event) => void showDecodedImage(event.currentTarget)}
+      onError={() => void closeBubble()}
+    />
+  );
+}
