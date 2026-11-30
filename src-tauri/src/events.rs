@@ -1,22 +1,29 @@
 use std::{io, sync::Arc, time::Instant};
 use tauri::{
-    AppHandle, Listener, LogicalPosition, LogicalSize, Manager, PhysicalRect, State, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, EventTarget, Listener, LogicalPosition, LogicalSize, Manager, PhysicalRect,
+    State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 use crate::{
     config::{BUBBLE_MARGIN_PX, BubbleCorner, DEFAULT_BUBBLE_CORNER},
-    logging::new_request_id,
     ui_process::{Launch, UiSupervisor},
 };
 
-pub(crate) const SUMMON: &str = "summon";
+const SUMMON: &str = "summon";
+
+pub(crate) fn summon(app: &AppHandle, request_id: &str) {
+    if let Err(error) = app.emit_to(EventTarget::app(), SUMMON, request_id) {
+        tracing::error!(%request_id, %error, "Could not summon Hoppie");
+    }
+}
 
 pub(crate) fn listen_for_summon(app: &AppHandle, supervisor: Arc<UiSupervisor>) {
-    app.listen(SUMMON, move |_| {
-        let request_id = new_request_id();
-        if let Err(error) = supervisor.show(&request_id) {
-            tracing::error!(%request_id, %error, "Could not launch UI process");
+    app.listen(SUMMON, move |event| {
+        let Ok(request_id) = serde_json::from_str::<&str>(event.payload()) else {
+            return;
+        };
+        if let Err(error) = supervisor.toggle(request_id) {
+            tracing::error!(%request_id, %error, "Could not toggle UI process");
         }
     });
 }
@@ -59,7 +66,7 @@ pub(crate) fn image_decoded(window: WebviewWindow, bubble: State<'_, Bubble>) ->
     Ok(())
 }
 
-pub(crate) fn create_ui_window(app: &AppHandle, launch: Launch) -> tauri::Result<()> {
+pub(crate) fn create_ui_window(app: &AppHandle, launch: Launch) -> tauri::Result<WebviewWindow> {
     let monitor = app
         .primary_monitor()?
         .ok_or_else(|| io::Error::other("no primary monitor"))?;
@@ -97,7 +104,7 @@ pub(crate) fn create_ui_window(app: &AppHandle, launch: Launch) -> tauri::Result
             tracing::info!(%request_id, "Window destroyed");
         }
     });
-    Ok(())
+    Ok(window)
 }
 
 #[cfg(test)]

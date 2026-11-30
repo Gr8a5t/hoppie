@@ -3,7 +3,7 @@ use std::{
     process::{self, Child, Command, ExitStatus, Stdio},
     sync::{Arc, Mutex},
     thread,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crate::{logging::new_request_id, platform};
@@ -62,9 +62,16 @@ impl RunningUi {
 struct ChildState {
     running: Option<RunningUi>,
     quitting: bool,
+    last_press: Option<Instant>,
 }
 
 impl ChildState {
+    fn accept_press(&mut self, now: Instant) -> bool {
+        self.last_press
+            .replace(now)
+            .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(300))
+    }
+
     fn kill_and_wait(&mut self) -> io::Result<()> {
         if let Some(ui) = &mut self.running {
             ui.child.kill()?;
@@ -80,9 +87,13 @@ impl ChildState {
 pub(crate) struct UiSupervisor(Mutex<ChildState>);
 
 impl UiSupervisor {
-    pub fn show(self: &Arc<Self>, request_id: &str) -> io::Result<()> {
+    pub fn toggle(self: &Arc<Self>, request_id: &str) -> io::Result<()> {
         let mut state = self.0.lock().unwrap();
         if state.quitting {
+            return Ok(());
+        }
+        if !state.accept_press(Instant::now()) {
+            tracing::info!(%request_id, "Summon ignored within 300 ms");
             return Ok(());
         }
         if let Some(ui) = &mut state.running {
@@ -90,7 +101,10 @@ impl UiSupervisor {
                 ui.log_exit(status);
                 state.running = None;
             } else {
-                tracing::info!(%request_id, pid = ui.child.id(), "UI process already running");
+                // EOF asks the UI to close its window. Retain the child until reaped.
+                if ui.child.stdin.take().is_some() {
+                    tracing::info!(%request_id, pid = ui.child.id(), "UI dismissal requested");
+                }
                 return Ok(());
             }
         }
@@ -102,6 +116,7 @@ impl UiSupervisor {
             .env(REQUEST_ID, request_id)
             .env(SPAWN_MS, epoch_ms().to_string())
             .env(PARENT_PID, process::id().to_string())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
         let pid = child.id();
@@ -145,5 +160,36 @@ impl UiSupervisor {
         let mut state = self.0.lock().unwrap();
         state.quitting = true;
         state.kill_and_wait()
+    }
+}
+
+pub(crate) fn listen_for_dismiss(window: tauri::WebviewWindow) -> io::Result<()> {
+    thread::Builder::new()
+        .name("ui-dismiss".into())
+        .spawn(move || {
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+            if let Err(error) = window.close() {
+                tracing::warn!(%error, "Could not dismiss UI window");
+                use tauri::Manager;
+                window.app_handle().exit(0);
+            }
+        })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presses_need_300_ms_since_the_previous_press() {
+        let mut state = ChildState::default();
+        let start = Instant::now();
+        for (milliseconds, accepted) in [(0, true), (299, false), (301, false), (601, true)] {
+            assert_eq!(
+                state.accept_press(start + Duration::from_millis(milliseconds)),
+                accepted
+            );
+        }
     }
 }

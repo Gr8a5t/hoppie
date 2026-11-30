@@ -3,6 +3,15 @@ mod linux;
 
 use std::{env, io, path::PathBuf};
 
+pub(crate) fn session_type() -> String {
+    env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into())
+}
+
+pub(crate) fn is_wayland_session(session: &str) -> bool {
+    session.eq_ignore_ascii_case("wayland")
+        || (session == "unknown" && env::var_os("WAYLAND_DISPLAY").is_some())
+}
+
 pub(crate) fn watch_ui_parent(expected: Option<u32>, on_orphan: impl FnOnce() + Send + 'static) {
     #[cfg(unix)]
     {

@@ -1,3 +1,3 @@
 mod cli;
-mod hotkey;
+pub(crate) mod hotkey;
 pub(crate) mod tray;

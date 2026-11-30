@@ -1,10 +1,10 @@
 use tauri::{
-    AppHandle, Emitter, EventTarget,
+    AppHandle,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
 
-use crate::{events::SUMMON, logging::new_request_id};
+use crate::{events::summon, logging::new_request_id};
 
 pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show-hoppie", "Show Hoppie", true, None::<&str>)?;
@@ -15,11 +15,7 @@ pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
         .icon(tauri::include_image!("../src/assets/mascot/tray.png"))
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "show-hoppie" => {
-                if let Err(error) = app.emit_to(EventTarget::app(), SUMMON, ()) {
-                    tracing::error!(request_id = %new_request_id(), %error, "Could not summon Hoppie");
-                }
-            }
+            "show-hoppie" => summon(app, &new_request_id()),
             "quit" => {
                 tracing::info!(request_id = %new_request_id(), "Quit requested");
                 app.exit(0);

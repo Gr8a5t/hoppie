@@ -1,4 +1,4 @@
-pub const DEFAULT_HOTKEY: &str = "Ctrl+Space";
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+H";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BubbleCorner {

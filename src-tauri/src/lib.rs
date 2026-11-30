@@ -27,6 +27,7 @@ pub fn run() {
         builder.setup(move |app| {
             events::listen_for_summon(app.handle(), children);
             triggers::tray::install(app.handle())?;
+            triggers::hotkey::install(app.handle());
             Ok(())
         })
     } else {
@@ -42,7 +43,13 @@ pub fn run() {
         });
         builder
             .invoke_handler(tauri::generate_handler![events::image_decoded])
-            .setup(move |app| Ok(events::create_ui_window(app.handle(), launch)?))
+            .setup(move |app| {
+                let window = events::create_ui_window(app.handle(), launch)?;
+                if parent.is_some() {
+                    ui_process::listen_for_dismiss(window)?;
+                }
+                Ok(())
+            })
     };
     let app = builder
         .build(tauri::generate_context!())
