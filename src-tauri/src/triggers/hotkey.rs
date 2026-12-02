@@ -10,7 +10,7 @@ use crate::{
 pub(crate) fn install(app: &AppHandle, session: &DesktopSession) {
     if session.is_wayland() {
         tracing::info!(
-            "Wayland session: global hotkey is not available. Bind a system shortcut to `hoppie --summon` (planned in 1.5)"
+            "Wayland session: global hotkey is not available. Bind a system shortcut to `hoppie --summon`"
         );
         return;
     }

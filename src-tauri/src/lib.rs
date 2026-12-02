@@ -16,11 +16,61 @@ use std::sync::Arc;
 use tauri::{Manager, RunEvent};
 use ui_process::{Launch, UiSupervisor};
 
+#[cfg(target_os = "linux")]
+fn exit_duplicate_daemon() -> ! {
+    eprintln!("Hoppie is already running. Use hoppie --summon to toggle the bubble.");
+    std::process::exit(1);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let ui_mode = std::env::args().skip(1).any(|arg| arg == "--ui");
+    let mut ui_mode = false;
+    for arg in std::env::args_os().skip(1) {
+        match arg.to_str() {
+            #[cfg(target_os = "linux")]
+            Some("--summon") => {
+                if let Err(error) = triggers::cli::send_summon() {
+                    eprintln!("Hoppie summon failed. {error}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            Some("--print-default-hotkey") => {
+                println!("{}", config::DEFAULT_HOTKEY);
+                return;
+            }
+            Some("--ui") => ui_mode = true,
+            _ => {}
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let _daemon_lock = if ui_mode {
+        None
+    } else {
+        match platform::lock_daemon() {
+            Ok(lock) => Some(lock),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => exit_duplicate_daemon(),
+            Err(error) => {
+                eprintln!("Could not acquire the Hoppie daemon lock. {error}");
+                std::process::exit(1);
+            }
+        }
+    };
     let prefix = if ui_mode { "hoppie-ui" } else { "hoppie" };
     let log_worker = logging::init(prefix).expect("failed to initialize Hoppie logging");
+    #[cfg(target_os = "linux")]
+    let mut control_socket = if ui_mode {
+        None
+    } else {
+        match platform::ControlSocket::bind() {
+            Ok(socket) => Some(socket),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => exit_duplicate_daemon(),
+            Err(error) => {
+                tracing::error!(%error, "CLI trigger unavailable");
+                None
+            }
+        }
+    };
     let builder = tauri::Builder::default();
     let (builder, supervisor) = if !ui_mode {
         let session = platform::desktop_session();
@@ -58,6 +108,15 @@ pub fn run() {
         .expect("error while building tauri application");
     app.manage(log_worker);
     app.run(move |app, event| match event {
+        #[cfg(target_os = "linux")]
+        RunEvent::Ready => {
+            if let Some(socket) = &control_socket
+                && let Err(error) = triggers::cli::listen(app, socket)
+            {
+                tracing::error!(%error, "CLI trigger unavailable");
+                drop(control_socket.take());
+            }
+        }
         RunEvent::ExitRequested { code, api, .. } => {
             if let Some(children) = &supervisor {
                 if code.is_none() {
@@ -68,7 +127,11 @@ pub fn run() {
                 }
             }
         }
-        RunEvent::Exit => app.state::<Arc<logging::LogWorker>>().shutdown(),
+        RunEvent::Exit => {
+            #[cfg(target_os = "linux")]
+            drop(control_socket.take());
+            app.state::<Arc<logging::LogWorker>>().shutdown();
+        }
         _ => {}
     });
 }

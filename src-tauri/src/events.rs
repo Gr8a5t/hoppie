@@ -95,9 +95,15 @@ pub(crate) struct Bubble {
 #[tauri::command]
 pub(crate) fn image_decoded(window: WebviewWindow, bubble: State<'_, Bubble>) -> tauri::Result<()> {
     window.show()?;
+    // The Linux runtime applies the input region to the realized window.
+    let request_id = &bubble.launch.request_id;
+    match window.set_ignore_cursor_events(true) {
+        Ok(()) => tracing::info!(%request_id, "Bubble click-through request accepted"),
+        Err(error) => tracing::warn!(%request_id, %error, "Could not enable bubble click-through"),
+    }
     window.set_focus()?;
     bubble.launch.mark_ready();
-    tracing::info!(request_id = %bubble.launch.request_id,
+    tracing::info!(%request_id,
         created_to_shown_ms = bubble.created.elapsed().as_millis(),
         elapsed_ms = bubble.launch.elapsed_ms(), "UI window ready: image shown");
     Ok(())

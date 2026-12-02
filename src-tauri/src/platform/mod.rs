@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{ControlSocket, lock_daemon, send_control_command};
 
 use std::{env, io, path::PathBuf, process::Command};
 

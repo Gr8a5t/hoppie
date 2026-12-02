@@ -35,7 +35,9 @@ Goal: Hoppie appears on demand, over any app.
 - [x] **1.3w Wayland tray and bubble.** On Wayland, the tray daemon tries XWayland for the bubble when `DISPLAY` is set and retries failed startup once with the native backend. Monitor selection falls back from primary to current to the first available display. The bubble opens even if positioning fails. The daemon logs a shortcut hint on Wayland and uses the existing global hotkey on X11.
   - Verified on Ubuntu 26.04 Wayland. Show Hoppie opened the bubble 24 px from the top and right of the work area with transparent corners. Esc exited the UI with code 0, and the RAM script showed only the daemon after closing.
 - [ ] **1.4 Bubble states.** idle, listening, thinking, speaking. UI only displays state received from Rust events.
-- [ ] **1.5 CLI trigger.** `hoppie --listen` summons the bubble (universal fallback for Wayland).
+- [x] **1.5 CLI trigger.** `hoppie --summon` toggles the bubble through a private Unix socket in the single-instance daemon. The GNOME shortcut installer binds Ctrl+Alt+H and can remove its entry. [Decision](docs/decisions/cli-trigger.md)
+  - Verified on Ubuntu 26.04 Wayland with another app focused. Ten rapid presses produced at most one UI process. Removing the shortcut unbound Ctrl+Alt+H.
+- [~] **1.5b Bubble pointer pass-through.** Tauri asks the bubble window to ignore clicks and scrolls while it stays visible and on top. The summon shortcut toggles the bubble, and Esc closes it when focused. [Decision](docs/decisions/bubble-pointer-input.md)
 - [ ] **1.6 RAM check.** Idle RAM is the total of the `hoppie` process plus the WebKit processes (`WebKitWebProcess`, `WebKitNetworkProcess`). The target is set after the baseline measured in milestone 0.5. Idle CPU stays about 0%. Measure and record idle RAM with the bubble hidden.
 
 ## Phase 2: Voice loop 🎙️
