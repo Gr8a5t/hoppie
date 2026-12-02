@@ -1,15 +1,57 @@
 #[cfg(target_os = "linux")]
 mod linux;
 
-use std::{env, io, path::PathBuf};
+use std::{env, io, path::PathBuf, process::Command};
 
-pub(crate) fn session_type() -> String {
-    env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into())
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UiBackend {
+    Inherited,
+    XWayland,
+    Wayland,
 }
 
-pub(crate) fn is_wayland_session(session: &str) -> bool {
-    session.eq_ignore_ascii_case("wayland")
-        || (session == "unknown" && env::var_os("WAYLAND_DISPLAY").is_some())
+impl UiBackend {
+    pub(crate) fn configure(self, command: &mut Command) {
+        match self {
+            Self::Inherited => {}
+            Self::XWayland => {
+                command.env("GDK_BACKEND", "x11");
+            }
+            Self::Wayland => {
+                command.env_remove("GDK_BACKEND");
+            }
+        }
+    }
+}
+
+pub(crate) struct DesktopSession {
+    pub(crate) name: String,
+    pub(crate) ui_backend: UiBackend,
+}
+
+impl DesktopSession {
+    fn from_environment(name: String, has_x11_display: bool, has_wayland_display: bool) -> Self {
+        let wayland =
+            name.eq_ignore_ascii_case("wayland") || (name == "unknown" && has_wayland_display);
+        let ui_backend = match (wayland, has_x11_display) {
+            (true, true) => UiBackend::XWayland,
+            (true, false) => UiBackend::Wayland,
+            (false, _) => UiBackend::Inherited,
+        };
+        Self { name, ui_backend }
+    }
+
+    pub(crate) fn is_wayland(&self) -> bool {
+        self.ui_backend != UiBackend::Inherited
+    }
+}
+
+pub(crate) fn desktop_session() -> DesktopSession {
+    DesktopSession::from_environment(
+        env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into()),
+        env::var_os("DISPLAY").is_some_and(|display| !display.is_empty()),
+        env::var_os("WAYLAND_DISPLAY").is_some(),
+    )
 }
 
 pub(crate) fn watch_ui_parent(expected: Option<u32>, on_orphan: impl FnOnce() + Send + 'static) {
@@ -40,4 +82,36 @@ pub(crate) fn state_home() -> io::Result<PathBuf> {
         .filter(|path| path.is_absolute())
         .or_else(|| env::home_dir().map(|home| home.join(".local/state")))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no user state directory"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chooses_ui_backend_for_the_desktop_session() {
+        for (name, has_display, wayland, backend, gdk_backend) in [
+            (
+                "wayland",
+                true,
+                true,
+                UiBackend::XWayland,
+                Some(Some("x11")),
+            ),
+            ("wayland", false, true, UiBackend::Wayland, Some(None)),
+            ("x11", true, false, UiBackend::Inherited, None),
+        ] {
+            let session = DesktopSession::from_environment(name.into(), has_display, true);
+            assert_eq!(session.is_wayland(), wayland);
+            assert_eq!(session.ui_backend, backend);
+
+            let mut command = Command::new("hoppie");
+            session.ui_backend.configure(&mut command);
+            let configured = command
+                .get_envs()
+                .find(|(key, _)| *key == "GDK_BACKEND")
+                .map(|(_, value)| value.and_then(|value| value.to_str()));
+            assert_eq!(configured, gdk_backend);
+        }
+    }
 }

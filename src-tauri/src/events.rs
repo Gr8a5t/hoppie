@@ -1,4 +1,4 @@
-use std::{io, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 use tauri::{
     AppHandle, Emitter, EventTarget, Listener, LogicalPosition, LogicalSize, Manager, PhysicalRect,
     State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
@@ -51,25 +51,26 @@ fn bubble_position(
     }
 }
 
-pub(crate) struct Bubble {
-    created: Instant,
-    launch: Launch,
+fn select_monitor<T>(
+    primary: Option<T>,
+    current: impl FnOnce() -> Option<T>,
+    available: impl FnOnce() -> Vec<T>,
+) -> Option<T> {
+    primary
+        .or_else(current)
+        .or_else(|| available().into_iter().next())
 }
 
-#[tauri::command]
-pub(crate) fn image_decoded(window: WebviewWindow, bubble: State<'_, Bubble>) -> tauri::Result<()> {
-    window.show()?;
-    window.set_focus()?;
-    tracing::info!(request_id = %bubble.launch.request_id,
-        created_to_shown_ms = bubble.created.elapsed().as_millis(),
-        elapsed_ms = bubble.launch.elapsed_ms(), "UI window ready: image shown");
-    Ok(())
-}
-
-pub(crate) fn create_ui_window(app: &AppHandle, launch: Launch) -> tauri::Result<WebviewWindow> {
-    let monitor = app
-        .primary_monitor()?
-        .ok_or_else(|| io::Error::other("no primary monitor"))?;
+fn position_bubble(window: &WebviewWindow, request_id: &str) {
+    let monitor = select_monitor(
+        window.primary_monitor().ok().flatten(),
+        || window.current_monitor().ok().flatten(),
+        || window.available_monitors().unwrap_or_default(),
+    );
+    let Some(monitor) = monitor else {
+        tracing::warn!(%request_id, "No monitor available; skipping bubble positioning");
+        return;
+    };
     let scale_factor = monitor.scale_factor();
     let corner = DEFAULT_BUBBLE_CORNER;
     let position = bubble_position(
@@ -79,6 +80,30 @@ pub(crate) fn create_ui_window(app: &AppHandle, launch: Launch) -> tauri::Result
         corner,
         BUBBLE_MARGIN_PX,
     );
+    match window.set_position(position) {
+        Ok(()) => tracing::info!(%request_id, scale_factor, ?corner,
+            x_logical = position.x, y_logical = position.y, "Bubble position requested"),
+        Err(error) => tracing::warn!(%request_id, %error, "Could not position the bubble"),
+    }
+}
+
+pub(crate) struct Bubble {
+    created: Instant,
+    launch: Launch,
+}
+
+#[tauri::command]
+pub(crate) fn image_decoded(window: WebviewWindow, bubble: State<'_, Bubble>) -> tauri::Result<()> {
+    window.show()?;
+    window.set_focus()?;
+    bubble.launch.mark_ready();
+    tracing::info!(request_id = %bubble.launch.request_id,
+        created_to_shown_ms = bubble.created.elapsed().as_millis(),
+        elapsed_ms = bubble.launch.elapsed_ms(), "UI window ready: image shown");
+    Ok(())
+}
+
+pub(crate) fn create_ui_window(app: &AppHandle, launch: Launch) -> tauri::Result<WebviewWindow> {
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Hoppie")
         .inner_size(BUBBLE_SIZE, BUBBLE_SIZE)
@@ -86,7 +111,6 @@ pub(crate) fn create_ui_window(app: &AppHandle, launch: Launch) -> tauri::Result
         // 200px natural size for this initially hidden webview on first map.
         .min_inner_size(BUBBLE_SIZE, BUBBLE_SIZE)
         .max_inner_size(BUBBLE_SIZE, BUBBLE_SIZE)
-        .position(position.x, position.y)
         .visible(false)
         .decorations(false)
         .transparent(true)
@@ -98,7 +122,8 @@ pub(crate) fn create_ui_window(app: &AppHandle, launch: Launch) -> tauri::Result
     let request_id = launch.request_id.clone();
     app.manage(Bubble { created, launch });
     tracing::info!(%request_id, width_logical = BUBBLE_SIZE, height_logical = BUBBLE_SIZE,
-        scale_factor, ?corner, x_logical = position.x, y_logical = position.y, "Window created");
+        "Window created");
+    position_bubble(&window, &request_id);
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             tracing::info!(%request_id, "Window destroyed");
@@ -112,6 +137,23 @@ mod tests {
     use super::*;
     use BubbleCorner::*;
     use tauri::{PhysicalPosition, PhysicalSize};
+
+    #[test]
+    fn selects_primary_then_current_then_first_available_monitor() {
+        for (primary, current, available, expected) in [
+            (
+                Some("primary"),
+                Some("current"),
+                vec!["first", "second"],
+                Some("primary"),
+            ),
+            (None, Some("current"), vec!["first"], Some("current")),
+            (None, None, vec!["first", "second"], Some("first")),
+            (None, None, vec![], None),
+        ] {
+            assert_eq!(select_monitor(primary, || current, || available), expected);
+        }
+    }
 
     fn check_corners(scale: f64, margin: f64, cases: [(BubbleCorner, f64, f64); 4]) {
         let area = PhysicalRect {

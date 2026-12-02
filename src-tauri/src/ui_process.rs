@@ -1,19 +1,25 @@
 use std::{
-    env, io,
+    env,
+    io::{self, BufRead, BufReader, Write},
     process::{self, Child, Command, ExitStatus, Stdio},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::{logging::new_request_id, platform};
+use crate::{
+    logging::new_request_id,
+    platform::{self, UiBackend},
+};
 
 const REQUEST_ID: &str = "HOPPIE_UI_REQUEST_ID";
 const SPAWN_MS: &str = "HOPPIE_UI_SPAWN_MS";
-pub(crate) const PARENT_PID: &str = "HOPPIE_UI_PARENT_PID";
+const PARENT_PID: &str = "HOPPIE_UI_PARENT_PID";
+const UI_READY: &str = "Hoppie UI ready";
 
 pub(crate) struct Launch {
     pub request_id: String,
+    pub parent_pid: Option<u32>,
     spawned_ms: u128,
 }
 
@@ -32,6 +38,7 @@ impl Launch {
             .unwrap_or_else(new_request_id);
         Self {
             request_id,
+            parent_pid: env::var(PARENT_PID).ok().and_then(|pid| pid.parse().ok()),
             spawned_ms: env::var(SPAWN_MS)
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -42,17 +49,27 @@ impl Launch {
     pub fn elapsed_ms(&self) -> u128 {
         epoch_ms().saturating_sub(self.spawned_ms)
     }
+
+    pub fn mark_ready(&self) {
+        if self.parent_pid.is_some() {
+            let mut stdout = io::stdout().lock();
+            if let Err(error) = writeln!(stdout, "{UI_READY}").and_then(|()| stdout.flush()) {
+                tracing::warn!(request_id = %self.request_id, %error, "Could not report UI readiness");
+            }
+        }
+    }
 }
 
 struct RunningUi {
     child: Child,
     request_id: String,
     started: Instant,
+    backend: UiBackend,
 }
 
 impl RunningUi {
     fn log_exit(&self, status: ExitStatus) {
-        tracing::info!(request_id = %self.request_id, pid = self.child.id(),
+        tracing::info!(request_id = %self.request_id, pid = self.child.id(), backend = ?self.backend,
             exit_code = platform::exit_code(status), %status, ran_ms = self.started.elapsed().as_millis(),
             "UI process exited");
     }
@@ -83,12 +100,21 @@ impl ChildState {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct UiSupervisor(Mutex<ChildState>);
+pub(crate) struct UiSupervisor {
+    state: Mutex<ChildState>,
+    backend: UiBackend,
+}
 
 impl UiSupervisor {
+    pub fn new(backend: UiBackend) -> Self {
+        Self {
+            state: Mutex::default(),
+            backend,
+        }
+    }
+
     pub fn toggle(self: &Arc<Self>, request_id: &str) -> io::Result<()> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         if state.quitting {
             return Ok(());
         }
@@ -109,42 +135,77 @@ impl UiSupervisor {
             }
         }
 
+        self.start_ui(&mut state, request_id, self.backend)
+    }
+
+    fn start_ui(
+        self: &Arc<Self>,
+        state: &mut ChildState,
+        request_id: &str,
+        backend: UiBackend,
+    ) -> io::Result<()> {
         let mut command = Command::new(env::current_exe()?);
         let started = Instant::now();
-        let mut child = command
+        backend.configure(&mut command);
+        command
             .arg("--ui")
             .env(REQUEST_ID, request_id)
             .env(SPAWN_MS, epoch_ms().to_string())
             .env(PARENT_PID, process::id().to_string())
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
+            .stdout(Stdio::piped());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) if backend == UiBackend::XWayland => {
+                tracing::warn!(%request_id, ?backend, %error,
+                    "Could not spawn UI process; retrying with native Wayland");
+                return self.start_ui(state, request_id, UiBackend::Wayland);
+            }
+            Err(error) => return Err(error),
+        };
         let pid = child.id();
-        let mut output = child.stdout.take().expect("UI stdout is piped");
+        let output = child.stdout.take().expect("UI stdout is piped");
         state.running = Some(RunningUi {
             child,
             request_id: request_id.to_owned(),
             started,
+            backend,
         });
 
-        // EOF wakes the reaper on exit. The daemon retains the Child for Quit;
-        // development logs use stderr and remain visible on the terminal.
+        // The UI reports when it shows the bubble. EOF wakes the reaper on
+        // exit. The daemon retains the Child for Quit.
         let supervisor = Arc::clone(self);
         let reaper = thread::Builder::new()
             .name("ui-reaper".into())
             .spawn(move || {
-                let _ = io::copy(&mut output, &mut io::sink());
-                let mut state = supervisor.0.lock().unwrap();
-                if let Some(ui) = &mut state.running {
-                    if ui.started != started || ui.child.id() != pid {
+                let mut shown = false;
+                for line in BufReader::new(output).split(b'\n').map_while(Result::ok) {
+                    shown |= line == UI_READY.as_bytes();
+                }
+                let mut state = supervisor.state.lock().unwrap();
+                let Some(ui) = &mut state.running else {
+                    return;
+                };
+                if ui.started != started || ui.child.id() != pid {
+                    return;
+                }
+                // wait() closes stdin. Check for dismissal before calling it.
+                let retry = backend == UiBackend::XWayland && !shown && ui.child.stdin.is_some();
+                let status = match ui.child.wait() {
+                    Ok(status) => status,
+                    Err(error) => {
+                        tracing::error!(%error, pid, "Could not reap UI process");
                         return;
                     }
-                    match ui.child.wait() {
-                        Ok(status) => {
-                            ui.log_exit(status);
-                            state.running = None;
-                        }
-                        Err(error) => tracing::error!(%error, pid, "Could not reap UI process"),
+                };
+                ui.log_exit(status);
+                let retry_request = retry.then(|| ui.request_id.clone());
+                state.running = None;
+                if let Some(request_id) = retry_request {
+                    tracing::warn!(%request_id, ?backend, %status,
+                        "UI exited before showing the bubble; retrying with native Wayland");
+                    if let Err(error) = supervisor.start_ui(&mut state, &request_id, UiBackend::Wayland) {
+                        tracing::error!(%request_id, %error, "Could not start the native Wayland UI");
                     }
                 }
             });
@@ -152,12 +213,12 @@ impl UiSupervisor {
             state.kill_and_wait()?;
             return Err(error);
         }
-        tracing::info!(%request_id, pid, "UI process spawned");
+        tracing::info!(%request_id, pid, ?backend, "UI process spawned");
         Ok(())
     }
 
     pub fn shutdown(&self) -> io::Result<()> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         state.quitting = true;
         state.kill_and_wait()
     }

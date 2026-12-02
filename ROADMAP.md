@@ -32,6 +32,8 @@ Goal: Hoppie appears on demand, over any app.
 - [x] **1.2d Remove the unused Tauri opener plugin.** Verified a warning-free build and passing Rust tests. Show Hoppie opens the bubble and Esc closes it.
 - [x] **1.3 Global hotkey.** The daemon registers Ctrl+Alt+H with `tauri-plugin-global-shortcut`. The hotkey and Show Hoppie share `summon()` to toggle the UI child. Esc closes the bubble. The tray works when the shortcut is unavailable. [Decision](docs/decisions/global-hotkey.md)
   - Done when: the shortcut toggles the bubble with a browser focused on Xorg, and held keys and presses within 300 ms do not toggle it again.
+- [x] **1.3w Wayland tray and bubble.** On Wayland, the tray daemon tries XWayland for the bubble when `DISPLAY` is set and retries failed startup once with the native backend. Monitor selection falls back from primary to current to the first available display. The bubble opens even if positioning fails. The daemon logs a shortcut hint on Wayland and uses the existing global hotkey on X11.
+  - Verified on Ubuntu 26.04 Wayland. Show Hoppie opened the bubble 24 px from the top and right of the work area with transparent corners. Esc exited the UI with code 0, and the RAM script showed only the daemon after closing.
 - [ ] **1.4 Bubble states.** idle, listening, thinking, speaking. UI only displays state received from Rust events.
 - [ ] **1.5 CLI trigger.** `hoppie --listen` summons the bubble (universal fallback for Wayland).
 - [ ] **1.6 RAM check.** Idle RAM is the total of the `hoppie` process plus the WebKit processes (`WebKitWebProcess`, `WebKitNetworkProcess`). The target is set after the baseline measured in milestone 0.5. Idle CPU stays about 0%. Measure and record idle RAM with the bubble hidden.

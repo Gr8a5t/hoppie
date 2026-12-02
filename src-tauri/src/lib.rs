@@ -21,27 +21,28 @@ pub fn run() {
     let ui_mode = std::env::args().skip(1).any(|arg| arg == "--ui");
     let prefix = if ui_mode { "hoppie-ui" } else { "hoppie" };
     let log_worker = logging::init(prefix).expect("failed to initialize Hoppie logging");
-    let supervisor = (!ui_mode).then(|| Arc::new(UiSupervisor::default()));
     let builder = tauri::Builder::default();
-    let builder = if let Some(children) = supervisor.clone() {
-        builder.setup(move |app| {
+    let (builder, supervisor) = if !ui_mode {
+        let session = platform::desktop_session();
+        let supervisor = Arc::new(UiSupervisor::new(session.ui_backend));
+        let children = Arc::clone(&supervisor);
+        let builder = builder.setup(move |app| {
             events::listen_for_summon(app.handle(), children);
             triggers::tray::install(app.handle())?;
-            triggers::hotkey::install(app.handle());
+            triggers::hotkey::install(app.handle(), &session);
             Ok(())
-        })
+        });
+        (builder, Some(supervisor))
     } else {
         let launch = Launch::from_env();
-        let parent = std::env::var(ui_process::PARENT_PID)
-            .ok()
-            .and_then(|pid| pid.parse().ok());
+        let parent = launch.parent_pid;
         let worker = Arc::clone(&log_worker);
         platform::watch_ui_parent(parent, move || {
             tracing::info!("UI parent exited");
             worker.shutdown();
             std::process::exit(0);
         });
-        builder
+        let builder = builder
             .invoke_handler(tauri::generate_handler![events::image_decoded])
             .setup(move |app| {
                 let window = events::create_ui_window(app.handle(), launch)?;
@@ -49,7 +50,8 @@ pub fn run() {
                     ui_process::listen_for_dismiss(window)?;
                 }
                 Ok(())
-            })
+            });
+        (builder, None)
     };
     let app = builder
         .build(tauri::generate_context!())

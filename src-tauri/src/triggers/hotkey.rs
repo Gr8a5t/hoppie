@@ -3,22 +3,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{Builder, ShortcutState};
 
-use crate::{config::DEFAULT_HOTKEY, events::summon, logging::new_request_id, platform};
+use crate::{
+    config::DEFAULT_HOTKEY, events::summon, logging::new_request_id, platform::DesktopSession,
+};
 
-pub(crate) fn install(app: &AppHandle) {
-    let session = platform::session_type();
-    let result = register(app, &session);
-    match result {
+pub(crate) fn install(app: &AppHandle, session: &DesktopSession) {
+    if session.is_wayland() {
+        tracing::info!(
+            "Wayland session: global hotkey is not available. Bind a system shortcut to `hoppie --summon` (planned in 1.5)"
+        );
+        return;
+    }
+    match register(app) {
         Ok(()) => tracing::info!(key = DEFAULT_HOTKEY, "Global hotkey registered"),
-        Err(error) => tracing::warn!(key = DEFAULT_HOTKEY, %error, XDG_SESSION_TYPE = %session,
-            "Global hotkey unavailable"),
+        Err(error) => {
+            tracing::warn!(key = DEFAULT_HOTKEY, %error, XDG_SESSION_TYPE = %session.name,
+            "Global hotkey unavailable")
+        }
     }
 }
 
-fn register(app: &AppHandle, session: &str) -> Result<(), Box<dyn std::error::Error>> {
-    if platform::is_wayland_session(session) {
-        return Err("the global shortcut backend requires X11 on Linux".into());
-    }
+fn register(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let down = AtomicBool::new(false);
     let plugin = Builder::new()
         .with_shortcut(DEFAULT_HOTKEY)?

@@ -14,8 +14,8 @@ Hoppie is a proactive, voice-first desktop AI companion that understands a user'
 
 ## 2. Platform
 
-- **Linux first** (Ubuntu, Xorg/X11 session for development). Windows later.
-- Wayland is a known limitation (global hotkeys, overlays, screen capture). Handle after X11 works, with fallbacks (CLI trigger, XDG portals).
+- **Linux first.** Ubuntu 26+ on Wayland is the primary Linux target. X11 is secondary. Windows later.
+- The bubble uses XWayland when available on a Wayland desktop. Global hotkeys, overlays, and screen capture need Wayland-specific handling and fallbacks (CLI trigger, XDG portals).
 - Minimum supported: Ubuntu 22.04+.
 
 ## 3. Stack
