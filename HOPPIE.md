@@ -33,7 +33,7 @@ Hoppie is a proactive, voice-first desktop AI companion that understands a user'
 
 ## 4. Hard Rules
 
-1. **Low compute.** Idle RAM is the total of the `hoppie` process plus the WebKit processes (`WebKitWebProcess`, `WebKitNetworkProcess`). The target is set after the baseline measured in milestone 0.5. Idle CPU stays about 0%. Measure RAM at the end of every phase. If it creeps past the target, stop and fix before adding features.
+1. **Low compute.** The release daemon has an idle target of **37.79 MB PSS** and stays near 0% CPU with the bubble hidden. With the bubble open, both Hoppie processes and the WebKit helpers together have a ceiling of **190 MB PSS**. The summon target is **700 ms**, measured by the ready log’s `elapsed_ms`. The UI and `WebKitWebProcess` together have a ceiling of **25% of one logical CPU**, averaged over ten seconds per animation state. Measure release RAM at the end of every phase and fix budget overages before adding features. [Release baseline](docs/decisions/ram-baseline.md)
 2. **Be idle by default.** No always-on mic. No polling loops. Use events (inotify, timers on slow intervals). The window stays hidden when not in use.
 3. **No API keys in the app.** Dev keys live in a local `.env` that is gitignored. Production calls go through the Laravel proxy.
 4. **Local data is SQLite only.** No other databases.
@@ -133,6 +133,7 @@ Wake word, vision/screenshots, AT-SPI screen reading, MCP, Windows support, Wayl
 ## 11. How to Work (rules for the coding agent)
 
 - Read this file before every task.
+- Do not run `git commit`.
 - Each brief has: **Do**, **Don't**, **Done when**, **Report back**. Follow it exactly.
 - Do only what the brief says. Do not add features, libraries, or refactors on your own.
 - Done means tested. Run it and report real results, not guesses.

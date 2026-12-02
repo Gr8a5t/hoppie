@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(target_os = "linux")]
+use crate::ui_channel::{STATE_CHANNEL_ENV, StateChannel, StateSource};
 use crate::{
     logging::new_request_id,
     platform::{self, UiBackend},
@@ -20,6 +22,8 @@ const UI_READY: &str = "Hoppie UI ready";
 pub(crate) struct Launch {
     pub request_id: String,
     pub parent_pid: Option<u32>,
+    #[cfg(target_os = "linux")]
+    pub state_channel: bool,
     spawned_ms: u128,
 }
 
@@ -39,6 +43,8 @@ impl Launch {
         Self {
             request_id,
             parent_pid: env::var(PARENT_PID).ok().and_then(|pid| pid.parse().ok()),
+            #[cfg(target_os = "linux")]
+            state_channel: env::var_os(STATE_CHANNEL_ENV).is_some_and(|value| value == "1"),
             spawned_ms: env::var(SPAWN_MS)
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -65,10 +71,14 @@ struct RunningUi {
     request_id: String,
     started: Instant,
     backend: UiBackend,
+    #[cfg(target_os = "linux")]
+    state_channel: Option<StateChannel>,
 }
 
 impl RunningUi {
-    fn log_exit(&self, status: ExitStatus) {
+    fn finish(&mut self, status: ExitStatus) {
+        #[cfg(target_os = "linux")]
+        drop(self.state_channel.take());
         tracing::info!(request_id = %self.request_id, pid = self.child.id(), backend = ?self.backend,
             exit_code = platform::exit_code(status), %status, ran_ms = self.started.elapsed().as_millis(),
             "UI process exited");
@@ -93,7 +103,7 @@ impl ChildState {
         if let Some(ui) = &mut self.running {
             ui.child.kill()?;
             let status = ui.child.wait()?;
-            ui.log_exit(status);
+            ui.finish(status);
             self.running = None;
         }
         Ok(())
@@ -103,6 +113,8 @@ impl ChildState {
 pub(crate) struct UiSupervisor {
     state: Mutex<ChildState>,
     backend: UiBackend,
+    #[cfg(target_os = "linux")]
+    state_source: Option<StateSource>,
 }
 
 impl UiSupervisor {
@@ -110,6 +122,14 @@ impl UiSupervisor {
         Self {
             state: Mutex::default(),
             backend,
+            #[cfg(target_os = "linux")]
+            state_source: match StateSource::from_environment() {
+                Ok(source) => Some(source),
+                Err(error) => {
+                    tracing::error!(%error, "UI state channel unavailable");
+                    None
+                }
+            },
         }
     }
 
@@ -124,7 +144,7 @@ impl UiSupervisor {
         }
         if let Some(ui) = &mut state.running {
             if let Some(status) = ui.child.try_wait()? {
-                ui.log_exit(status);
+                ui.finish(status);
                 state.running = None;
             } else {
                 // EOF asks the UI to close its window. Retain the child until reaped.
@@ -147,6 +167,25 @@ impl UiSupervisor {
         let mut command = Command::new(env::current_exe()?);
         let started = Instant::now();
         backend.configure(&mut command);
+        #[cfg(target_os = "linux")]
+        let state_channel = {
+            let channel =
+                self.state_source
+                    .as_ref()
+                    .and_then(|source| match source.serve(request_id) {
+                        Ok(channel) => Some(channel),
+                        Err(error) => {
+                            tracing::warn!(%request_id, %error, "Could not open UI state socket");
+                            None
+                        }
+                    });
+            if channel.is_some() {
+                command.env(STATE_CHANNEL_ENV, "1");
+            } else {
+                command.env_remove(STATE_CHANNEL_ENV);
+            }
+            channel
+        };
         command
             .arg("--ui")
             .env(REQUEST_ID, request_id)
@@ -159,6 +198,8 @@ impl UiSupervisor {
             Err(error) if backend == UiBackend::XWayland => {
                 tracing::warn!(%request_id, ?backend, %error,
                     "Could not spawn UI process; retrying with native Wayland");
+                #[cfg(target_os = "linux")]
+                drop(state_channel);
                 return self.start_ui(state, request_id, UiBackend::Wayland);
             }
             Err(error) => return Err(error),
@@ -170,6 +211,8 @@ impl UiSupervisor {
             request_id: request_id.to_owned(),
             started,
             backend,
+            #[cfg(target_os = "linux")]
+            state_channel,
         });
 
         // The UI reports when it shows the bubble. EOF wakes the reaper on
@@ -198,7 +241,7 @@ impl UiSupervisor {
                         return;
                     }
                 };
-                ui.log_exit(status);
+                ui.finish(status);
                 let retry_request = retry.then(|| ui.request_id.clone());
                 state.running = None;
                 if let Some(request_id) = retry_request {

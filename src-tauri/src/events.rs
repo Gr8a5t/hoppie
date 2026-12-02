@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 use tauri::{
     AppHandle, Emitter, EventTarget, Listener, LogicalPosition, LogicalSize, Manager, PhysicalRect,
     State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
@@ -10,6 +13,27 @@ use crate::{
 };
 
 const SUMMON: &str = "summon";
+const STATE_EVENT: &str = "hoppie://state";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BubbleState {
+    #[default]
+    Idle,
+    Listening,
+    Thinking,
+    Speaking,
+}
+
+impl BubbleState {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Listening => "listening",
+            Self::Thinking => "thinking",
+            Self::Speaking => "speaking",
+        }
+    }
+}
 
 pub(crate) fn summon(app: &AppHandle, request_id: &str) {
     if let Err(error) = app.emit_to(EventTarget::app(), SUMMON, request_id) {
@@ -90,6 +114,35 @@ fn position_bubble(window: &WebviewWindow, request_id: &str) {
 pub(crate) struct Bubble {
     created: Instant,
     launch: Launch,
+    display: Mutex<BubbleDisplay>,
+}
+
+#[derive(Default)]
+struct BubbleDisplay {
+    state: BubbleState,
+    ready: bool,
+}
+
+impl Bubble {
+    fn emit_state(&self, window: &WebviewWindow, state: BubbleState) {
+        let request_id = &self.launch.request_id;
+        match window.emit(STATE_EVENT, state.name()) {
+            Ok(()) => tracing::info!(%request_id, state = state.name(), "Bubble state emitted"),
+            Err(error) => tracing::warn!(%request_id, %error, "Could not emit bubble state"),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn receive_bubble_state(window: &WebviewWindow, state: BubbleState) {
+    let bubble = window.state::<Bubble>();
+    let mut display = bubble.display.lock().unwrap();
+    if state != display.state {
+        display.state = state;
+        if display.ready {
+            bubble.emit_state(window, state);
+        }
+    }
 }
 
 #[tauri::command]
@@ -102,6 +155,12 @@ pub(crate) fn image_decoded(window: WebviewWindow, bubble: State<'_, Bubble>) ->
         Err(error) => tracing::warn!(%request_id, %error, "Could not enable bubble click-through"),
     }
     window.set_focus()?;
+    // The frontend subscribes before it invokes this command.
+    {
+        let mut display = bubble.display.lock().unwrap();
+        display.ready = true;
+        bubble.emit_state(&window, display.state);
+    }
     bubble.launch.mark_ready();
     tracing::info!(%request_id,
         created_to_shown_ms = bubble.created.elapsed().as_millis(),
@@ -126,7 +185,11 @@ pub(crate) fn create_ui_window(app: &AppHandle, launch: Launch) -> tauri::Result
         .build()?;
     let created = Instant::now();
     let request_id = launch.request_id.clone();
-    app.manage(Bubble { created, launch });
+    app.manage(Bubble {
+        created,
+        launch,
+        display: Mutex::default(),
+    });
     tracing::info!(%request_id, width_logical = BUBBLE_SIZE, height_logical = BUBBLE_SIZE,
         "Window created");
     position_bubble(&window, &request_id);

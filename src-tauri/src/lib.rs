@@ -10,6 +10,8 @@ mod providers;
 mod safety;
 mod tools;
 mod triggers;
+#[cfg(target_os = "linux")]
+mod ui_channel;
 mod ui_process;
 
 use std::sync::Arc;
@@ -86,6 +88,8 @@ pub fn run() {
     } else {
         let launch = Launch::from_env();
         let parent = launch.parent_pid;
+        #[cfg(target_os = "linux")]
+        let state_request = launch.state_channel.then(|| launch.request_id.clone());
         let worker = Arc::clone(&log_worker);
         platform::watch_ui_parent(parent, move || {
             tracing::info!("UI parent exited");
@@ -96,6 +100,12 @@ pub fn run() {
             .invoke_handler(tauri::generate_handler![events::image_decoded])
             .setup(move |app| {
                 let window = events::create_ui_window(app.handle(), launch)?;
+                #[cfg(target_os = "linux")]
+                if let Some(request_id) = state_request
+                    && let Err(error) = ui_channel::read_states(window.clone(), &request_id)
+                {
+                    tracing::warn!(%request_id, %error, "Could not connect to UI state socket");
+                }
                 if parent.is_some() {
                     ui_process::listen_for_dismiss(window)?;
                 }

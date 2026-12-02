@@ -32,7 +32,7 @@ fn lock_file(path: &Path) -> io::Result<File> {
     }
 }
 
-fn control_socket_path() -> io::Result<PathBuf> {
+fn runtime_socket_path(filename: &str) -> io::Result<PathBuf> {
     let runtime = env::var_os("XDG_RUNTIME_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -43,11 +43,11 @@ fn control_socket_path() -> io::Result<PathBuf> {
             "XDG_RUNTIME_DIR must be an absolute path",
         ));
     }
-    Ok(runtime.join("hoppie/ctl.sock"))
+    Ok(runtime.join("hoppie").join(filename))
 }
 
 pub(crate) fn send_control_command(command: &[u8]) -> io::Result<()> {
-    let path = control_socket_path()?;
+    let path = runtime_socket_path("ctl.sock")?;
     UnixStream::connect(&path)
         .map_err(|error| {
             io::Error::new(
@@ -62,49 +62,56 @@ pub(crate) fn send_control_command(command: &[u8]) -> io::Result<()> {
 }
 
 pub(crate) struct ControlSocket {
-    path: PathBuf,
-    listener: UnixListener,
+    socket: RuntimeSocket,
     _lock: File,
 }
 
 impl ControlSocket {
     pub(crate) fn bind() -> io::Result<Self> {
-        let path = control_socket_path()?;
-        let directory = path.parent().expect("control socket has a directory");
-        let runtime = directory
-            .parent()
-            .expect("control socket has a runtime directory");
-        let runtime = fs::metadata(runtime)?;
-        if runtime.mode() & 0o022 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "XDG_RUNTIME_DIR is writable by other users",
-            ));
-        }
-        match DirBuilder::new().mode(0o700).create(directory) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        let metadata = fs::symlink_metadata(directory)?;
-        if !metadata.is_dir() || metadata.uid() != runtime.uid() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Hoppie control socket needs a real directory owned by the runtime directory owner",
-            ));
-        }
-        fs::set_permissions(directory, Permissions::from_mode(0o700))?;
-
+        let path = runtime_socket_path("ctl.sock")?;
+        let directory = prepare_socket_directory(&path)?;
         let lock = lock_file(&directory.join("ctl.lock"))?;
+        let socket = RuntimeSocket::bind(path)?;
+        Ok(Self {
+            socket,
+            _lock: lock,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.socket.path()
+    }
+
+    pub(crate) fn listener(&self) -> io::Result<UnixListener> {
+        self.socket.listener()
+    }
+}
+
+pub(crate) fn ui_socket_path() -> io::Result<PathBuf> {
+    runtime_socket_path("ui.sock")
+}
+
+pub(crate) fn connect_ui_socket() -> io::Result<UnixStream> {
+    UnixStream::connect(ui_socket_path()?)
+}
+
+pub(crate) struct RuntimeSocket {
+    path: PathBuf,
+    listener: UnixListener,
+}
+
+impl RuntimeSocket {
+    fn bind(path: PathBuf) -> io::Result<Self> {
         remove_stale_socket(&path)?;
         let listener = UnixListener::bind(&path)?;
-        let socket = Self {
-            path,
-            listener,
-            _lock: lock,
-        };
+        let socket = Self { path, listener };
         fs::set_permissions(socket.path(), Permissions::from_mode(0o600))?;
         Ok(socket)
+    }
+
+    pub(crate) fn bind_ui(path: PathBuf) -> io::Result<Self> {
+        prepare_socket_directory(&path)?;
+        Self::bind(path)
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -114,16 +121,48 @@ impl ControlSocket {
     pub(crate) fn listener(&self) -> io::Result<UnixListener> {
         self.listener.try_clone()
     }
+
+    pub(crate) fn wake_accept(&self) {
+        let _ = UnixStream::connect(&self.path);
+    }
 }
 
-impl Drop for ControlSocket {
+impl Drop for RuntimeSocket {
     fn drop(&mut self) {
         if let Err(error) = fs::remove_file(&self.path)
             && error.kind() != io::ErrorKind::NotFound
         {
-            tracing::warn!(%error, "Could not remove Hoppie control socket");
+            tracing::warn!(path = %self.path.display(), %error, "Could not remove Hoppie socket");
         }
     }
+}
+
+fn prepare_socket_directory(path: &Path) -> io::Result<&Path> {
+    let directory = path.parent().expect("runtime socket has a directory");
+    let runtime = directory
+        .parent()
+        .expect("runtime socket has a runtime directory");
+    let runtime = fs::metadata(runtime)?;
+    if runtime.mode() & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "XDG_RUNTIME_DIR is writable by other users",
+        ));
+    }
+    match DirBuilder::new().mode(0o700).create(directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let metadata = fs::symlink_metadata(directory)?;
+    if !metadata.is_dir() || metadata.uid() != runtime.uid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Hoppie sockets need a real directory owned by the runtime directory owner",
+        ));
+    }
+    fs::set_permissions(directory, Permissions::from_mode(0o700))?;
+    Ok(directory)
 }
 
 fn remove_stale_socket(path: &Path) -> io::Result<()> {
@@ -134,12 +173,12 @@ fn remove_stale_socket(path: &Path) -> io::Result<()> {
             Err(error) => Err(error),
             Ok(_) => Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                "Hoppie control socket already has a listener",
+                "Hoppie socket already has a listener",
             )),
         },
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "A path other than a socket occupies the Hoppie control socket location",
+            "A path other than a socket occupies the Hoppie socket location",
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
