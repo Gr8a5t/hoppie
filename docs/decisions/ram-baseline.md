@@ -31,12 +31,20 @@ The release run used temporary runtime, state, and cache directories. The RAM re
 
 The ten `elapsed_ms` values from the UI window ready log were **583, 520, 499, 512, 514, 486, 510, 504, 517, 505 ms**. The first summon after daemon startup took **583 ms**, the median was **511 ms**, and the worst was **583 ms**.
 
-With `HOPPIE_DEMO_STATES=1`, the CPU test summed user and system time from `/proc/<pid>/stat` for the UI and `WebKitWebProcess`. Each average covers six intervals within the named state across successive demo cycles. Percentages are relative to one logical CPU.
+## Release animation CPU
 
-| State | Sampled seconds | UI (%) | WebKitWebProcess (%) | Combined (%) |
-| --- | ---: | ---: | ---: | ---: |
-| Idle | 10.005 | 10.39 | 5.90 | 16.29 |
-| Speaking | 10.005 | 10.89 | 6.90 | 17.79 |
+Milestone 1.4b measured the previous and optimized release builds under XWayland with GNOME animations enabled and WebKit defaults. With `HOPPIE_DEMO_STATES=1`, each average covers five two-second state intervals after startup, including entry into the state. The test summed user and system CPU time from `/proc/<pid>/stat`. Percentages are relative to one logical CPU. [Effect measurements](animation-cost.md)
+
+| State | Before UI (%) | Before WebKitWebProcess (%) | Before combined (%) | After UI (%) | After WebKitWebProcess (%) | After combined (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Idle | 10.30 | 5.90 | 16.20 | 0.20 | 0.50 | 0.70 |
+| Listening | 9.70 | 6.70 | 16.40 | 2.90 | 3.60 | 6.50 |
+| Thinking | 9.80 | 6.00 | 15.80 | 4.20 | 3.60 | 7.80 |
+| Speaking | 9.90 | 6.50 | 16.40 | 2.90 | 2.50 | 5.40 |
+
+The separate steady-idle release test measured **1.70% combined** in each of two ten-second samples. With one full hop in the sample, the UI used 1.00% and WebKit used 0.70%. With the sample straddling consecutive hops, the UI used 0.90% and WebKit used 0.80%.
+
+A matched 1.4b RAM check found that both release builds exceeded the 190 MB open-bubble ceiling in this session. Total PSS in idle at about 49 seconds was 212.46 MB before and 216.80 MB after. In speaking at about 55 seconds, it was 212.64 MB before and 216.97 MB after. After closing, the optimized daemon used 33.36 MB PSS.
 
 ## Release budget
 
@@ -45,6 +53,6 @@ With `HOPPIE_DEMO_STATES=1`, the CPU test summed user and system time from `/pro
 | Idle daemon | **37.79 MB PSS** | 27.79 MB measured plus 10 MB |
 | Bubble open | **190 MB total PSS** | 161.14 MB plus 20 MB, rounded up to a multiple of 10 MB |
 | Summon latency | **700 ms** | 583 ms worst observed plus 100 ms, rounded up to a multiple of 100 ms |
-| Animation CPU | **25% of one logical CPU** | 17.79% highest state average plus 5 percentage points, rounded up to a multiple of 5 percentage points |
+| Bubble CPU | **≤3% in `idle`, ≤10% in each of `listening`, `thinking`, and `speaking`** | UI and `WebKitWebProcess` combined, as a percentage of one logical CPU |
 
 The open-bubble budget covers the daemon, UI process, and WebKit helpers. Compare summon latency using the ready log’s `elapsed_ms` and animation CPU using ten seconds sampled per state.

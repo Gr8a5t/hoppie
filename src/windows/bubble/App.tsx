@@ -10,12 +10,15 @@ function closeBubble() {
 }
 
 type BubbleState = "idle" | "listening" | "thinking" | "speaking";
+const IDLE_HOP_INTERVAL_MS = 10_000;
 
 export default function App() {
   const image = useRef<HTMLImageElement>(null);
   const [state, setState] = useState<BubbleState>("idle");
   const [revealed, setRevealed] = useState(false);
-  const [pageVisible, setPageVisible] = useState(() => !document.hidden);
+  const [motionAllowed, setMotionAllowed] = useState(false);
+  const [movingState, setMovingState] = useState<BubbleState | null>(null);
+  const canAnimate = revealed && motionAllowed;
 
   useEffect(() => {
     const mascotImage = image.current;
@@ -38,8 +41,9 @@ export default function App() {
       }
     }
 
-    function onVisibilityChange() {
-      setPageVisible(!document.hidden);
+    const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    function updateMotionAllowed() {
+      setMotionAllowed(!document.hidden && !motionPreference.matches);
     }
 
     function onKeyDown(event: KeyboardEvent) {
@@ -48,21 +52,47 @@ export default function App() {
         void closeBubble();
       }
     }
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    document.addEventListener("visibilitychange", updateMotionAllowed);
+    motionPreference.addEventListener("change", updateMotionAllowed);
     window.addEventListener("keydown", onKeyDown);
-    onVisibilityChange();
+    updateMotionAllowed();
     void reveal(mascotImage);
 
     return () => {
       active = false;
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("visibilitychange", updateMotionAllowed);
+      motionPreference.removeEventListener("change", updateMotionAllowed);
       window.removeEventListener("keydown", onKeyDown);
       void subscription.then((unlisten) => unlisten(), () => {});
     };
   }, []);
 
+  useEffect(() => {
+    if (!canAnimate) {
+      setMovingState(null);
+      return;
+    }
+
+    if (state !== "idle") {
+      setMovingState(state);
+      return;
+    }
+
+    setMovingState(null);
+    let timer = window.setTimeout(hop, IDLE_HOP_INTERVAL_MS);
+    function hop() {
+      if (!document.hidden) setMovingState("idle");
+      timer = window.setTimeout(hop, IDLE_HOP_INTERVAL_MS);
+    }
+    return () => window.clearTimeout(timer);
+  }, [canAnimate, state]);
+
   return (
-    <div className="bubble" data-state={state} data-animating={revealed && pageVisible}>
+    <div
+      className={canAnimate && movingState === state ? "bubble is-moving" : "bubble"}
+      data-state={state}
+      onAnimationEnd={() => setMovingState(null)}
+    >
       <div className="bubble-ring" aria-hidden="true" />
       <img
         ref={image}

@@ -33,7 +33,7 @@ Hoppie is a proactive, voice-first desktop AI companion that understands a user'
 
 ## 4. Hard Rules
 
-1. **Low compute.** The release daemon has an idle target of **37.79 MB PSS** and stays near 0% CPU with the bubble hidden. With the bubble open, both Hoppie processes and the WebKit helpers together have a ceiling of **190 MB PSS**. The summon target is **700 ms**, measured by the ready log’s `elapsed_ms`. The UI and `WebKitWebProcess` together have a ceiling of **25% of one logical CPU**, averaged over ten seconds per animation state. Measure release RAM at the end of every phase and fix budget overages before adding features. [Release baseline](docs/decisions/ram-baseline.md)
+1. **Low compute.** The release daemon has an idle target of **37.79 MB PSS** and stays near 0% CPU with the bubble hidden. With the bubble open, both Hoppie processes and the WebKit helpers together have a ceiling of **190 MB PSS**. The summon target is **700 ms**, measured by the ready log’s `elapsed_ms`. The UI and `WebKitWebProcess` together have a ceiling of **3% in `idle`** and **10% in each of `listening`, `thinking`, and `speaking`**, as a percentage of one logical CPU averaged over ten seconds per state. Measure release RAM at the end of every phase and fix budget overages before adding features. [Release baseline](docs/decisions/ram-baseline.md)
 2. **Be idle by default.** No always-on mic. No polling loops. Use events (inotify, timers on slow intervals). The window stays hidden when not in use.
 3. **No API keys in the app.** Dev keys live in a local `.env` that is gitignored. Production calls go through the Laravel proxy.
 4. **Local data is SQLite only.** No other databases.
