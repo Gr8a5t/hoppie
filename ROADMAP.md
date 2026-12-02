@@ -37,7 +37,8 @@ Goal: Hoppie appears on demand, over any app.
 - [ ] **1.4 Bubble states.** idle, listening, thinking, speaking. UI only displays state received from Rust events.
 - [x] **1.5 CLI trigger.** `hoppie --summon` toggles the bubble through a private Unix socket in the single-instance daemon. The GNOME shortcut installer binds Ctrl+Alt+H and can remove its entry. [Decision](docs/decisions/cli-trigger.md)
   - Verified on Ubuntu 26.04 Wayland with another app focused. Ten rapid presses produced at most one UI process. Removing the shortcut unbound Ctrl+Alt+H.
-- [~] **1.5b Bubble pointer pass-through.** Tauri asks the bubble window to ignore clicks and scrolls while it stays visible and on top. The summon shortcut toggles the bubble, and Esc closes it when focused. [Decision](docs/decisions/bubble-pointer-input.md)
+- [x] **1.5b Bubble pointer pass-through.** Tauri asks the bubble window to ignore clicks and scrolls while it stays visible and on top. The summon shortcut toggles the bubble, and Esc closes it when focused. [Decision](docs/decisions/bubble-pointer-input.md)
+  - Verified toolbar clicks and scrolling in native Wayland Firefox beneath the XWayland bubble. The summon shortcut and focused Esc both closed the UI with exit code 0.
 - [ ] **1.6 RAM check.** Idle RAM is the total of the `hoppie` process plus the WebKit processes (`WebKitWebProcess`, `WebKitNetworkProcess`). The target is set after the baseline measured in milestone 0.5. Idle CPU stays about 0%. Measure and record idle RAM with the bubble hidden.
 
 ## Phase 2: Voice loop 🎙️
