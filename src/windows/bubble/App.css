@@ -23,6 +23,22 @@ body,
   grid-area: 1 / 1;
 }
 
+.bubble[data-mode="move"]::after {
+  content: "";
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  width: 136px;
+  height: 136px;
+  border: 2px solid white;
+  border-radius: 50%;
+  outline: 2px solid #222;
+}
+
+.bubble[data-mode="move"] .bubble-mascot {
+  pointer-events: auto;
+  cursor: grab;
+}
+
 .bubble-mascot {
   display: block;
   object-fit: contain;

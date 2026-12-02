@@ -59,6 +59,27 @@ pub(crate) fn desktop_session() -> DesktopSession {
     )
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn uses_native_wayland() -> bool {
+    match env::var_os("GDK_BACKEND")
+        .as_deref()
+        .and_then(|value| value.to_str())
+    {
+        Some("x11") => false,
+        Some("wayland") => true,
+        _ => desktop_session().is_wayland(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn config_home() -> io::Result<PathBuf> {
+    env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| env::home_dir().map(|home| home.join(".config")))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no user configuration directory"))
+}
+
 pub(crate) fn watch_ui_parent(expected: Option<u32>, on_orphan: impl FnOnce() + Send + 'static) {
     #[cfg(unix)]
     {

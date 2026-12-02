@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -10,28 +10,35 @@ function closeBubble() {
 }
 
 type BubbleState = "idle" | "listening" | "thinking" | "speaking";
+type BubbleMode = "normal" | "move";
 const IDLE_HOP_INTERVAL_MS = 10_000;
 
 export default function App() {
   const image = useRef<HTMLImageElement>(null);
   const [state, setState] = useState<BubbleState>("idle");
+  const [mode, setMode] = useState<BubbleMode>("normal");
   const [revealed, setRevealed] = useState(false);
   const [motionAllowed, setMotionAllowed] = useState(false);
   const [movingState, setMovingState] = useState<BubbleState | null>(null);
-  const canAnimate = revealed && motionAllowed;
+  const canAnimate = revealed && motionAllowed && mode === "normal";
 
   useEffect(() => {
     const mascotImage = image.current;
     if (!mascotImage) return;
 
     let active = true;
-    const subscription = listen<BubbleState>("hoppie://state", ({ payload }) => {
-      if (active) setState(payload);
-    });
+    const subscriptions = [
+      listen<BubbleState>("hoppie://state", ({ payload }) => {
+        if (active) setState(payload);
+      }),
+      listen<BubbleMode>("hoppie://mode", ({ payload }) => {
+        if (active) setMode(payload);
+      }),
+    ];
 
     async function reveal(mascotImage: HTMLImageElement) {
       try {
-        await Promise.all([mascotImage.decode(), subscription]);
+        await Promise.all([mascotImage.decode(), ...subscriptions]);
         if (!active) return;
         await invoke("image_decoded");
         if (active) setRevealed(true);
@@ -49,7 +56,7 @@ export default function App() {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
-        void closeBubble();
+        void invoke("escape_bubble");
       }
     }
     document.addEventListener("visibilitychange", updateMotionAllowed);
@@ -63,7 +70,9 @@ export default function App() {
       document.removeEventListener("visibilitychange", updateMotionAllowed);
       motionPreference.removeEventListener("change", updateMotionAllowed);
       window.removeEventListener("keydown", onKeyDown);
-      void subscription.then((unlisten) => unlisten(), () => {});
+      for (const subscription of subscriptions) {
+        void subscription.then((unlisten) => unlisten(), () => {});
+      }
     };
   }, []);
 
@@ -87,10 +96,23 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [canAnimate, state]);
 
+  async function startDrag(event: PointerEvent<HTMLImageElement>) {
+    if (mode !== "move" || event.button !== 0) return;
+    event.preventDefault();
+    try {
+      if (await invoke<boolean>("begin_bubble_drag")) {
+        await getCurrentWindow().startDragging();
+      }
+    } catch (error) {
+      console.warn("Could not start dragging Hoppie", error);
+    }
+  }
+
   return (
     <div
       className={canAnimate && movingState === state ? "bubble is-moving" : "bubble"}
       data-state={state}
+      data-mode={mode}
       onAnimationEnd={() => setMovingState(null)}
     >
       <div className="bubble-ring" aria-hidden="true" />
@@ -102,6 +124,7 @@ export default function App() {
         width={112}
         height={112}
         draggable={false}
+        onPointerDown={startDrag}
       />
     </div>
   );

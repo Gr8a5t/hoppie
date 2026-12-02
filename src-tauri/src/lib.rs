@@ -1,5 +1,9 @@
 mod agent;
 mod audio;
+#[cfg(target_os = "linux")]
+mod bubble_move;
+#[cfg(target_os = "linux")]
+mod bubble_position;
 pub mod config;
 mod events;
 pub mod logging;
@@ -30,9 +34,14 @@ pub fn run() {
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
             #[cfg(target_os = "linux")]
-            Some("--summon") => {
-                if let Err(error) = triggers::cli::send_summon() {
-                    eprintln!("Hoppie summon failed. {error}");
+            Some(action @ ("--summon" | "--move")) => {
+                let (name, result) = if action == "--move" {
+                    ("move", triggers::cli::send_move())
+                } else {
+                    ("summon", triggers::cli::send_summon())
+                };
+                if let Err(error) = result {
+                    eprintln!("Hoppie {name} failed. {error}");
                     std::process::exit(1);
                 }
                 return;
@@ -79,7 +88,7 @@ pub fn run() {
         let supervisor = Arc::new(UiSupervisor::new(session.ui_backend));
         let children = Arc::clone(&supervisor);
         let builder = builder.setup(move |app| {
-            events::listen_for_summon(app.handle(), children);
+            events::listen_for_bubble_actions(app.handle(), children);
             triggers::tray::install(app.handle())?;
             triggers::hotkey::install(app.handle(), &session);
             Ok(())
@@ -96,21 +105,30 @@ pub fn run() {
             worker.shutdown();
             std::process::exit(0);
         });
-        let builder = builder
-            .invoke_handler(tauri::generate_handler![events::image_decoded])
-            .setup(move |app| {
-                let window = events::create_ui_window(app.handle(), launch)?;
-                #[cfg(target_os = "linux")]
-                if let Some(request_id) = state_request
-                    && let Err(error) = ui_channel::read_states(window.clone(), &request_id)
-                {
-                    tracing::warn!(%request_id, %error, "Could not connect to UI state socket");
-                }
-                if parent.is_some() {
-                    ui_process::listen_for_dismiss(window)?;
-                }
-                Ok(())
-            });
+        #[cfg(target_os = "linux")]
+        let builder = builder.invoke_handler(tauri::generate_handler![
+            events::image_decoded,
+            events::escape_bubble,
+            events::begin_bubble_drag,
+        ]);
+        #[cfg(not(target_os = "linux"))]
+        let builder = builder.invoke_handler(tauri::generate_handler![
+            events::image_decoded,
+            events::escape_bubble,
+        ]);
+        let builder = builder.setup(move |app| {
+            let window = events::create_ui_window(app.handle(), launch)?;
+            #[cfg(target_os = "linux")]
+            if let Some(request_id) = state_request
+                && let Err(error) = ui_channel::read_states(window.clone(), &request_id)
+            {
+                tracing::warn!(%request_id, %error, "Could not connect to UI state socket");
+            }
+            if parent.is_some() {
+                ui_process::listen_to_parent(window)?;
+            }
+            Ok(())
+        });
         (builder, None)
     };
     let app = builder

@@ -43,6 +43,9 @@ Goal: Hoppie appears on demand, over any app.
 - [x] **1.5b Bubble pointer pass-through.** Tauri asks the bubble window to ignore clicks and scrolls while it stays visible and on top. The summon shortcut toggles the bubble, and Esc closes it when focused. [Decision](docs/decisions/bubble-pointer-input.md)
   - Verified toolbar clicks and scrolling in native Wayland Firefox beneath the XWayland bubble. The summon shortcut and focused Esc both closed the UI with exit code 0.
 - [x] **1.6 Release performance baseline.** Measured idle and open RAM, ten summon latencies, and animation CPU on Ubuntu Wayland. Set the release performance budgets. [Release baseline](docs/decisions/ram-baseline.md)
+- [x] **1.7 Movable bubble.** Enter temporary move mode from the tray or `hoppie --move`. Save the bubble position in logical pixels and offer a tray reset to the configured corner. [Decision](docs/decisions/movable-bubble.md)
+  - Verified dragging and position restore on XWayland, click-through to native Wayland Firefox, and corner fallback on reset, corrupt files, and off-screen positions.
+- [ ] **1.7b Always-draggable bubble.** Reserve a mascot-shaped input region for dragging and leave the transparent margin click-through.
 
 ## Phase 2: Voice loop 🎙️
 Goal: you talk, Hoppie answers.

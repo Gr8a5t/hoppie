@@ -4,18 +4,45 @@ use std::{
     path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError, Sender, TryRecvError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{Manager, WebviewWindow};
 
 use crate::{
-    events::{BubbleState, receive_bubble_state},
+    bubble_move::BubbleMode,
+    events::{BubbleState, receive_bubble_mode, receive_bubble_state},
     platform::{self, RuntimeSocket},
 };
 
 pub(crate) const STATE_CHANNEL_ENV: &str = "HOPPIE_UI_STATE_CHANNEL";
 const MAX_STATE_LINE: usize = 256;
 const DEMO_INTERVAL: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UiMessage {
+    State(BubbleState),
+    Mode(BubbleMode),
+}
+
+impl UiMessage {
+    fn send(self, mut stream: impl Write, request_id: &str) -> io::Result<()> {
+        let (field, value) = match self {
+            Self::State(state) => ("state", state.name()),
+            Self::Mode(mode) => ("mode", mode.name()),
+        };
+        writeln!(stream, r#"{{"{field}":"{value}"}}"#)?;
+        match self {
+            Self::State(_) => tracing::info!(%request_id, state = value, "UI state sent"),
+            Self::Mode(_) => tracing::info!(%request_id, mode = value, "UI mode sent"),
+        }
+        Ok(())
+    }
+}
+
+enum ChannelCommand {
+    Mode(BubbleMode, String),
+    Stop,
+}
 
 pub(crate) struct StateSource {
     path: PathBuf,
@@ -30,10 +57,14 @@ impl StateSource {
         })
     }
 
-    pub(crate) fn serve(&self, request_id: &str) -> io::Result<StateChannel> {
+    pub(crate) fn serve(
+        &self,
+        request_id: &str,
+        initial_mode: BubbleMode,
+    ) -> io::Result<StateChannel> {
         let socket = RuntimeSocket::bind_ui(self.path.clone())?;
         let listener = socket.listener()?;
-        let (stop, stopping) = mpsc::channel();
+        let (commands, incoming) = mpsc::channel();
         let demo = self.demo;
         let worker_request = request_id.to_owned();
         thread::Builder::new()
@@ -42,21 +73,35 @@ impl StateSource {
                 let request_id = worker_request;
                 let result: io::Result<()> = (|| {
                     let (mut stream, _) = listener.accept()?;
-                    if stopping.try_recv() != Err(TryRecvError::Empty) {
-                        return Ok(());
-                    }
+                    let (mode, mode_request) = match incoming.try_recv() {
+                        Ok(ChannelCommand::Mode(mode, request)) => (mode, request),
+                        Ok(ChannelCommand::Stop) | Err(TryRecvError::Disconnected) => return Ok(()),
+                        Err(TryRecvError::Empty) => (initial_mode, request_id.clone()),
+                    };
                     stream.set_write_timeout(Some(Duration::from_millis(250)))?;
                     let mut state = BubbleState::Idle;
+                    UiMessage::State(state).send(&mut stream, &request_id)?;
+                    UiMessage::Mode(mode).send(&mut stream, &mode_request)?;
+                    let mut next_demo = Instant::now() + DEMO_INTERVAL;
                     loop {
-                        writeln!(stream, r#"{{"state":"{}"}}"#, state.name())?;
-                        tracing::info!(%request_id, state = state.name(), "UI state sent");
-                        if !demo {
-                            let _ = stopping.recv();
-                            return Ok(());
-                        }
-                        match stopping.recv_timeout(DEMO_INTERVAL) {
-                            Err(RecvTimeoutError::Timeout) => state = state.next(),
-                            _ => return Ok(()),
+                        let command = if demo {
+                            incoming
+                                .recv_timeout(next_demo.saturating_duration_since(Instant::now()))
+                        } else {
+                            incoming.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                        };
+                        match command {
+                            Ok(ChannelCommand::Mode(mode, request)) => {
+                                UiMessage::Mode(mode).send(&mut stream, &request)?;
+                            }
+                            Err(RecvTimeoutError::Timeout) => {
+                                state = state.next();
+                                UiMessage::State(state).send(&mut stream, &request_id)?;
+                                next_demo = Instant::now() + DEMO_INTERVAL;
+                            }
+                            Ok(ChannelCommand::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                                return Ok(());
+                            }
                         }
                     }
                 })();
@@ -65,18 +110,26 @@ impl StateSource {
                 }
             })?;
         tracing::info!(%request_id, path = %socket.path().display(), demo, "UI state socket ready");
-        Ok(StateChannel { socket, stop })
+        Ok(StateChannel { socket, commands })
     }
 }
 
 pub(crate) struct StateChannel {
     socket: RuntimeSocket,
-    stop: Sender<()>,
+    commands: Sender<ChannelCommand>,
+}
+
+impl StateChannel {
+    pub(crate) fn send_mode(&self, mode: BubbleMode, request_id: &str) -> io::Result<()> {
+        self.commands
+            .send(ChannelCommand::Mode(mode, request_id.to_owned()))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "UI state sender has stopped"))
+    }
 }
 
 impl Drop for StateChannel {
     fn drop(&mut self) {
-        if self.stop.send(()).is_ok() {
+        if self.commands.send(ChannelCommand::Stop).is_ok() {
             // A child can exit before it connects. Wake a pending accept in that case.
             self.socket.wake_accept();
         }
@@ -103,13 +156,14 @@ pub(crate) fn read_states(window: WebviewWindow, request_id: &str) -> io::Result
             let mut reader = BufReader::new(stream);
             let mut line = Vec::with_capacity(MAX_STATE_LINE + 1);
             loop {
-                match read_state_line(&mut reader, &mut line) {
-                    Ok(Some(Ok(state))) => receive_bubble_state(&window, state),
+                match read_message(&mut reader, &mut line) {
+                    Ok(Some(Ok(UiMessage::State(state)))) => receive_bubble_state(&window, state),
+                    Ok(Some(Ok(UiMessage::Mode(mode)))) => receive_bubble_mode(&window, mode, &request_id),
                     Ok(Some(Err(InvalidFrame::TooLong))) => {
-                        tracing::warn!(%request_id, "Ignored UI state line longer than 256 bytes");
+                        tracing::warn!(%request_id, "Ignored UI message longer than 256 bytes");
                     }
                     Ok(Some(Err(InvalidFrame::Invalid))) => {
-                        tracing::warn!(%request_id, "Ignored invalid UI state JSON or unknown state");
+                        tracing::warn!(%request_id, "Ignored invalid UI message or unknown state or mode");
                     }
                     Ok(None) => break,
                     Err(error) => {
@@ -119,7 +173,10 @@ pub(crate) fn read_states(window: WebviewWindow, request_id: &str) -> io::Result
                 }
             }
             tracing::info!(%request_id, "UI state socket closed");
-            window.app_handle().exit(0);
+            if let Err(error) = window.close() {
+                tracing::warn!(%request_id, %error, "Could not close bubble after socket disconnect");
+                window.app_handle().exit(0);
+            }
         })?;
     Ok(())
 }
@@ -130,10 +187,10 @@ enum InvalidFrame {
     Invalid,
 }
 
-fn read_state_line(
+fn read_message(
     reader: &mut impl BufRead,
     line: &mut Vec<u8>,
-) -> io::Result<Option<Result<BubbleState, InvalidFrame>>> {
+) -> io::Result<Option<Result<UiMessage, InvalidFrame>>> {
     line.clear();
     let read = (&mut *reader)
         .take((MAX_STATE_LINE + 1) as u64)
@@ -142,7 +199,7 @@ fn read_state_line(
         return Ok(None);
     }
     let frame = if let Some(payload) = line.strip_suffix(b"\n") {
-        parse_state(payload).ok_or(InvalidFrame::Invalid)
+        parse_message(payload).ok_or(InvalidFrame::Invalid)
     } else if read > MAX_STATE_LINE {
         reader.skip_until(b'\n')?;
         Err(InvalidFrame::TooLong)
@@ -152,19 +209,23 @@ fn read_state_line(
     Ok(Some(frame))
 }
 
-fn parse_state(payload: &[u8]) -> Option<BubbleState> {
+fn parse_message(payload: &[u8]) -> Option<UiMessage> {
     fn trim_json_space(value: &str) -> &str {
         value.trim_matches([' ', '\t', '\r', '\n'])
     }
 
     let object = trim_json_space(str::from_utf8(payload).ok()?);
-    let field = trim_json_space(object.strip_prefix('{')?.strip_suffix('}')?);
-    let value = trim_json_space(field.strip_prefix("\"state\"")?).strip_prefix(':')?;
-    match trim_json_space(value) {
-        "\"idle\"" => Some(BubbleState::Idle),
-        "\"listening\"" => Some(BubbleState::Listening),
-        "\"thinking\"" => Some(BubbleState::Thinking),
-        "\"speaking\"" => Some(BubbleState::Speaking),
+    let (field, value) = object
+        .strip_prefix('{')?
+        .strip_suffix('}')?
+        .split_once(':')?;
+    match (trim_json_space(field), trim_json_space(value)) {
+        ("\"state\"", "\"idle\"") => Some(UiMessage::State(BubbleState::Idle)),
+        ("\"state\"", "\"listening\"") => Some(UiMessage::State(BubbleState::Listening)),
+        ("\"state\"", "\"thinking\"") => Some(UiMessage::State(BubbleState::Thinking)),
+        ("\"state\"", "\"speaking\"") => Some(UiMessage::State(BubbleState::Speaking)),
+        ("\"mode\"", "\"move\"") => Some(UiMessage::Mode(BubbleMode::Move)),
+        ("\"mode\"", "\"normal\"") => Some(UiMessage::Mode(BubbleMode::Normal)),
         _ => None,
     }
 }
@@ -174,20 +235,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_only_the_four_state_frames() {
+    fn accepts_only_known_states_and_modes_in_single_field_frames() {
         use BubbleState::*;
         for state in [Idle, Listening, Thinking, Speaking] {
             let frame = format!(" {{ \"state\" : \"{}\" }}\r", state.name());
-            assert_eq!(parse_state(frame.as_bytes()), Some(state));
+            assert_eq!(
+                parse_message(frame.as_bytes()),
+                Some(UiMessage::State(state))
+            );
+        }
+        for mode in [BubbleMode::Move, BubbleMode::Normal] {
+            let frame = format!(" {{ \"mode\" : \"{}\" }}\r", mode.name());
+            assert_eq!(parse_message(frame.as_bytes()), Some(UiMessage::Mode(mode)));
         }
         for frame in [
             br#"{"state":"unknown"}"#.as_slice(),
             br#"{"state":"idle","extra":true}"#,
             br#"{"state":"idle" "#,
             br#"{"state":23}"#,
+            br#"{"mode":"reset"}"#,
+            br#"{"mode":"move","mode":"normal"}"#,
+            br#"{"mode":"move","state":"idle"}"#,
+            br#"{"mode":{"move":null}}"#,
+            br#"{"command":"summon"}"#,
             b"\xff",
         ] {
-            assert_eq!(parse_state(frame), None);
+            assert_eq!(parse_message(frame), None);
         }
     }
 
@@ -197,17 +270,18 @@ mod tests {
         input.resize(MAX_STATE_LINE, b' ');
         input.push(b'\n');
         input.extend([b'x'; MAX_STATE_LINE * 4]);
-        input.extend(b"\n{\"state\":\"speaking\"}\n{\"state\":\"thinking\"}");
+        input.extend(b"\n{\"mode\":\"move\"}\n{\"state\":\"speaking\"}\n{\"state\":\"thinking\"}");
         let mut input = BufReader::new(input.as_slice());
         let mut line = Vec::with_capacity(MAX_STATE_LINE + 1);
         for expected in [
-            Some(Ok(BubbleState::Idle)),
+            Some(Ok(UiMessage::State(BubbleState::Idle))),
             Some(Err(InvalidFrame::TooLong)),
-            Some(Ok(BubbleState::Speaking)),
+            Some(Ok(UiMessage::Mode(BubbleMode::Move))),
+            Some(Ok(UiMessage::State(BubbleState::Speaking))),
             Some(Err(InvalidFrame::Invalid)),
             None,
         ] {
-            assert_eq!(read_state_line(&mut input, &mut line).unwrap(), expected);
+            assert_eq!(read_message(&mut input, &mut line).unwrap(), expected);
             assert!(line.len() <= MAX_STATE_LINE + 1);
         }
     }

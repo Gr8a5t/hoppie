@@ -1,4 +1,5 @@
 use std::{
+    io,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -7,12 +8,21 @@ use tauri::{
     State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
+#[cfg(target_os = "linux")]
+use crate::{
+    bubble_move::{BubbleMode, BubbleMove},
+    bubble_position::fits_work_area,
+};
 use crate::{
     config::{BUBBLE_MARGIN_PX, BubbleCorner, DEFAULT_BUBBLE_CORNER},
     ui_process::{Launch, UiSupervisor},
 };
 
 const SUMMON: &str = "summon";
+#[cfg(target_os = "linux")]
+const MOVE: &str = "move";
+#[cfg(target_os = "linux")]
+const RESET_POSITION: &str = "reset-position";
 const STATE_EVENT: &str = "hoppie://state";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,20 +46,45 @@ impl BubbleState {
 }
 
 pub(crate) fn summon(app: &AppHandle, request_id: &str) {
-    if let Err(error) = app.emit_to(EventTarget::app(), SUMMON, request_id) {
-        tracing::error!(%request_id, %error, "Could not summon Hoppie");
+    request(app, SUMMON, request_id);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn move_bubble(app: &AppHandle, request_id: &str) {
+    request(app, MOVE, request_id);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn reset_position(app: &AppHandle, request_id: &str) {
+    request(app, RESET_POSITION, request_id);
+}
+
+fn request(app: &AppHandle, action: &str, request_id: &str) {
+    if let Err(error) = app.emit_to(EventTarget::app(), action, request_id) {
+        tracing::error!(%request_id, %action, %error, "Could not request bubble action");
     }
 }
 
-pub(crate) fn listen_for_summon(app: &AppHandle, supervisor: Arc<UiSupervisor>) {
-    app.listen(SUMMON, move |event| {
-        let Ok(request_id) = serde_json::from_str::<&str>(event.payload()) else {
-            return;
-        };
-        if let Err(error) = supervisor.toggle(request_id) {
-            tracing::error!(%request_id, %error, "Could not toggle UI process");
-        }
-    });
+pub(crate) fn listen_for_bubble_actions(app: &AppHandle, supervisor: Arc<UiSupervisor>) {
+    type Action = fn(&Arc<UiSupervisor>, &str) -> io::Result<()>;
+    let actions: &[(&str, Action)] = &[
+        (SUMMON, UiSupervisor::toggle),
+        #[cfg(target_os = "linux")]
+        (MOVE, UiSupervisor::move_bubble),
+        #[cfg(target_os = "linux")]
+        (RESET_POSITION, UiSupervisor::reset_position),
+    ];
+    for &(action, handle) in actions {
+        let supervisor = Arc::clone(&supervisor);
+        app.listen(action, move |event| {
+            let Ok(request_id) = serde_json::from_str::<&str>(event.payload()) else {
+                return;
+            };
+            if let Err(error) = handle(&supervisor, request_id) {
+                tracing::error!(%request_id, %action, %error, "Could not apply bubble action");
+            }
+        });
+    }
 }
 
 const BUBBLE_SIZE: f64 = 160.0;
@@ -85,7 +120,32 @@ fn select_monitor<T>(
         .or_else(|| available().into_iter().next())
 }
 
-fn position_bubble(window: &WebviewWindow, request_id: &str) {
+pub(crate) fn position_bubble(
+    window: &WebviewWindow,
+    request_id: &str,
+    #[cfg(target_os = "linux")] saved: Option<LogicalPosition<f64>>,
+) {
+    let size = LogicalSize::new(BUBBLE_SIZE, BUBBLE_SIZE);
+    #[cfg(target_os = "linux")]
+    if let Some(saved) = saved {
+        let monitors = window.available_monitors().unwrap_or_default();
+        if monitors
+            .iter()
+            .any(|monitor| fits_work_area(saved, size, monitor.work_area(), monitor.scale_factor()))
+        {
+            match window.set_position(saved) {
+                Ok(()) => {
+                    tracing::info!(%request_id, x_logical = saved.x, y_logical = saved.y,
+                        "Saved bubble position restored");
+                    return;
+                }
+                Err(error) => tracing::warn!(%request_id, %error,
+                    "Could not restore saved bubble position; using configured corner"),
+            }
+        } else {
+            tracing::warn!(%request_id, "Saved bubble position is outside the current work areas; using configured corner");
+        }
+    }
     let monitor = select_monitor(
         window.primary_monitor().ok().flatten(),
         || window.current_monitor().ok().flatten(),
@@ -99,7 +159,7 @@ fn position_bubble(window: &WebviewWindow, request_id: &str) {
     let corner = DEFAULT_BUBBLE_CORNER;
     let position = bubble_position(
         monitor.work_area(),
-        LogicalSize::new(BUBBLE_SIZE, BUBBLE_SIZE),
+        size,
         scale_factor,
         corner,
         BUBBLE_MARGIN_PX,
@@ -145,6 +205,42 @@ pub(crate) fn receive_bubble_state(window: &WebviewWindow, state: BubbleState) {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn receive_bubble_mode(window: &WebviewWindow, mode: BubbleMode, request_id: &str) {
+    let target = window.clone();
+    if let Err(error) = window.run_on_main_thread(move || {
+        target
+            .state::<BubbleMove>()
+            .set_mode(&target, mode, "UI channel");
+    }) {
+        tracing::warn!(%request_id, %error, "Could not dispatch bubble mode");
+    }
+}
+
+pub(crate) fn dismiss_or_leave_move(
+    window: &WebviewWindow,
+    reason: &'static str,
+) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    if window.state::<BubbleMove>().leave_if_moving(window, reason) {
+        return Ok(());
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = reason;
+    window.close()
+}
+
+#[tauri::command]
+pub(crate) fn escape_bubble(window: WebviewWindow) -> tauri::Result<()> {
+    dismiss_or_leave_move(&window, "Escape")
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub(crate) fn begin_bubble_drag(window: WebviewWindow, bubble_move: State<'_, BubbleMove>) -> bool {
+    bubble_move.begin_drag(&window)
+}
+
 #[tauri::command]
 pub(crate) fn image_decoded(window: WebviewWindow, bubble: State<'_, Bubble>) -> tauri::Result<()> {
     window.show()?;
@@ -161,6 +257,8 @@ pub(crate) fn image_decoded(window: WebviewWindow, bubble: State<'_, Bubble>) ->
         display.ready = true;
         bubble.emit_state(&window, display.state);
     }
+    #[cfg(target_os = "linux")]
+    window.state::<BubbleMove>().ready(&window);
     bubble.launch.mark_ready();
     tracing::info!(%request_id,
         created_to_shown_ms = bubble.created.elapsed().as_millis(),
@@ -192,11 +290,27 @@ pub(crate) fn create_ui_window(app: &AppHandle, launch: Launch) -> tauri::Result
     });
     tracing::info!(%request_id, width_logical = BUBBLE_SIZE, height_logical = BUBBLE_SIZE,
         "Window created");
+    #[cfg(target_os = "linux")]
+    {
+        let bubble_move = BubbleMove::new(&window, &request_id);
+        bubble_move.restore(&window);
+        app.manage(bubble_move);
+    }
+    #[cfg(not(target_os = "linux"))]
     position_bubble(&window, &request_id);
-    window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed) {
-            tracing::info!(%request_id, "Window destroyed");
+    #[cfg(target_os = "linux")]
+    let watched = window.clone();
+    window.on_window_event(move |event| match event {
+        #[cfg(target_os = "linux")]
+        WindowEvent::Moved(position) => watched.state::<BubbleMove>().moved(*position),
+        #[cfg(target_os = "linux")]
+        WindowEvent::CloseRequested { .. } => {
+            watched
+                .state::<BubbleMove>()
+                .set_mode(&watched, BubbleMode::Normal, "window closed");
         }
+        WindowEvent::Destroyed => tracing::info!(%request_id, "Window destroyed"),
+        _ => {}
     });
     Ok(window)
 }

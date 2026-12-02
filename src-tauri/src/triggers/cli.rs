@@ -6,16 +6,21 @@ use std::{
 use tauri::AppHandle;
 
 use crate::{
-    events::summon,
+    events::{move_bubble, summon},
     logging::new_request_id,
     platform::{self, ControlSocket},
 };
 
 const SUMMON_COMMAND: &[u8] = b"summon\n";
+const MOVE_COMMAND: &[u8] = b"move\n";
 const MAX_COMMAND_BYTES: usize = 64;
 
 pub(crate) fn send_summon() -> io::Result<()> {
     platform::send_control_command(SUMMON_COMMAND)
+}
+
+pub(crate) fn send_move() -> io::Result<()> {
+    platform::send_control_command(MOVE_COMMAND)
 }
 
 pub(crate) fn listen(app: &AppHandle, socket: &ControlSocket) -> io::Result<()> {
@@ -42,6 +47,11 @@ pub(crate) fn listen(app: &AppHandle, socket: &ControlSocket) -> io::Result<()> 
                         tracing::info!(%request_id, "CLI summon received");
                         summon(&app, &request_id);
                     }
+                    Ok(ParsedCommand::Move) => {
+                        let request_id = new_request_id();
+                        tracing::info!(%request_id, "CLI move received");
+                        move_bubble(&app, &request_id);
+                    }
                     Ok(ParsedCommand::Unknown) => tracing::warn!("Ignored unknown CLI command"),
                     Ok(ParsedCommand::TooLong) => {
                         tracing::warn!("Ignored CLI command longer than 64 bytes")
@@ -57,6 +67,7 @@ pub(crate) fn listen(app: &AppHandle, socket: &ControlSocket) -> io::Result<()> 
 #[derive(Debug, PartialEq, Eq)]
 enum ParsedCommand {
     Summon,
+    Move,
     Unknown,
     TooLong,
 }
@@ -70,6 +81,7 @@ fn read_command(input: impl Read) -> io::Result<ParsedCommand> {
     }
     Ok(match line.as_slice() {
         b"summon" => ParsedCommand::Summon,
+        b"move" => ParsedCommand::Move,
         bytes if bytes.len() > MAX_COMMAND_BYTES => ParsedCommand::TooLong,
         _ => ParsedCommand::Unknown,
     })
@@ -80,11 +92,15 @@ mod tests {
     use super::{ParsedCommand, read_command};
 
     #[test]
-    fn accepts_only_the_summon_command() {
+    fn accepts_only_whitelisted_commands() {
         for (line, expected) in [
             (b"summon\n".as_slice(), ParsedCommand::Summon),
             (b"summon".as_slice(), ParsedCommand::Summon),
+            (b"move\n".as_slice(), ParsedCommand::Move),
+            (b"move".as_slice(), ParsedCommand::Move),
             (b"summon extra\n".as_slice(), ParsedCommand::Unknown),
+            (b"move extra\n".as_slice(), ParsedCommand::Unknown),
+            (b"reset-position\n".as_slice(), ParsedCommand::Unknown),
             (b"\xff\n".as_slice(), ParsedCommand::Unknown),
         ] {
             assert_eq!(read_command(line).unwrap(), expected);

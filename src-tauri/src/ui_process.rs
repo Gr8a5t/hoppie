@@ -8,16 +8,73 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
-use crate::ui_channel::{STATE_CHANNEL_ENV, StateChannel, StateSource};
 use crate::{
+    bubble_move::{BubbleMode, BubbleMove},
+    bubble_position::PositionStore,
+    ui_channel::{STATE_CHANNEL_ENV, StateChannel, StateSource},
+};
+use crate::{
+    events::dismiss_or_leave_move,
     logging::new_request_id,
     platform::{self, UiBackend},
 };
+use tauri::{Manager, WebviewWindow};
 
 const REQUEST_ID: &str = "HOPPIE_UI_REQUEST_ID";
 const SPAWN_MS: &str = "HOPPIE_UI_SPAWN_MS";
 const PARENT_PID: &str = "HOPPIE_UI_PARENT_PID";
 const UI_READY: &str = "Hoppie UI ready";
+
+#[derive(Clone, Copy)]
+enum ChildCommand {
+    Summon,
+    #[cfg(target_os = "linux")]
+    Move,
+    #[cfg(target_os = "linux")]
+    ResetPosition,
+}
+
+impl ChildCommand {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Summon => "summon",
+            #[cfg(target_os = "linux")]
+            Self::Move => "move",
+            #[cfg(target_os = "linux")]
+            Self::ResetPosition => "reset-position",
+        }
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        match line {
+            "summon" => Some(Self::Summon),
+            #[cfg(target_os = "linux")]
+            "move" => Some(Self::Move),
+            #[cfg(target_os = "linux")]
+            "reset-position" => Some(Self::ResetPosition),
+            _ => None,
+        }
+    }
+
+    fn apply(self, window: &WebviewWindow) {
+        match self {
+            Self::Summon => {
+                if let Err(error) = dismiss_or_leave_move(window, "summon") {
+                    tracing::warn!(%error, "Could not dismiss UI window");
+                    window.app_handle().exit(0);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Self::Move => {
+                window
+                    .state::<BubbleMove>()
+                    .set_mode(window, BubbleMode::Move, "parent pipe")
+            }
+            #[cfg(target_os = "linux")]
+            Self::ResetPosition => window.state::<BubbleMove>().reset(window),
+        }
+    }
+}
 
 pub(crate) struct Launch {
     pub request_id: String,
@@ -71,11 +128,21 @@ struct RunningUi {
     request_id: String,
     started: Instant,
     backend: UiBackend,
+    summon_forwarded: bool,
     #[cfg(target_os = "linux")]
     state_channel: Option<StateChannel>,
+    #[cfg(target_os = "linux")]
+    startup_mode: BubbleMode,
 }
 
 impl RunningUi {
+    fn send(&mut self, command: ChildCommand, request_id: &str) -> io::Result<()> {
+        let input = self.child.stdin.as_mut().expect("UI stdin is piped");
+        writeln!(input, "{}", command.name())?;
+        tracing::info!(%request_id, pid = self.child.id(), command = command.name(), "UI action forwarded");
+        Ok(())
+    }
+
     fn finish(&mut self, status: ExitStatus) {
         #[cfg(target_os = "linux")]
         drop(self.state_channel.take());
@@ -103,6 +170,16 @@ impl ChildState {
         if let Some(ui) = &mut self.running {
             ui.child.kill()?;
             let status = ui.child.wait()?;
+            ui.finish(status);
+            self.running = None;
+        }
+        Ok(())
+    }
+
+    fn reap_exited(&mut self) -> io::Result<()> {
+        if let Some(ui) = &mut self.running
+            && let Some(status) = ui.child.try_wait()?
+        {
             ui.finish(status);
             self.running = None;
         }
@@ -142,20 +219,55 @@ impl UiSupervisor {
             tracing::info!(%request_id, "Summon ignored within 300 ms");
             return Ok(());
         }
+        state.reap_exited()?;
         if let Some(ui) = &mut state.running {
-            if let Some(status) = ui.child.try_wait()? {
-                ui.finish(status);
-                state.running = None;
-            } else {
-                // EOF asks the UI to close its window. Retain the child until reaped.
-                if ui.child.stdin.take().is_some() {
-                    tracing::info!(%request_id, pid = ui.child.id(), "UI dismissal requested");
-                }
-                return Ok(());
-            }
+            // Only the UI knows whether Escape or inactivity already ended move mode.
+            ui.summon_forwarded = true;
+            return ui.send(ChildCommand::Summon, request_id);
         }
 
-        self.start_ui(&mut state, request_id, self.backend)
+        self.start_ui(
+            &mut state,
+            request_id,
+            self.backend,
+            #[cfg(target_os = "linux")]
+            BubbleMode::Normal,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn move_bubble(self: &Arc<Self>, request_id: &str) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if state.quitting {
+            return Ok(());
+        }
+        state.reap_exited()?;
+        if let Some(ui) = &mut state.running {
+            ui.startup_mode = BubbleMode::Move;
+            if let Some(channel) = &ui.state_channel
+                && channel.send_mode(BubbleMode::Move, request_id).is_ok()
+            {
+                return Ok(());
+            }
+            return ui.send(ChildCommand::Move, request_id);
+        }
+        self.start_ui(&mut state, request_id, self.backend, BubbleMode::Move)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn reset_position(self: &Arc<Self>, request_id: &str) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if state.quitting {
+            return Ok(());
+        }
+        state.reap_exited()?;
+        if let Some(ui) = &mut state.running {
+            ui.startup_mode = BubbleMode::Normal;
+            return ui.send(ChildCommand::ResetPosition, request_id);
+        }
+        PositionStore::from_environment()?.clear()?;
+        tracing::info!(%request_id, "Bubble position reset");
+        Ok(())
     }
 
     fn start_ui(
@@ -163,22 +275,22 @@ impl UiSupervisor {
         state: &mut ChildState,
         request_id: &str,
         backend: UiBackend,
+        #[cfg(target_os = "linux")] startup_mode: BubbleMode,
     ) -> io::Result<()> {
         let mut command = Command::new(env::current_exe()?);
         let started = Instant::now();
         backend.configure(&mut command);
         #[cfg(target_os = "linux")]
         let state_channel = {
-            let channel =
-                self.state_source
-                    .as_ref()
-                    .and_then(|source| match source.serve(request_id) {
-                        Ok(channel) => Some(channel),
-                        Err(error) => {
-                            tracing::warn!(%request_id, %error, "Could not open UI state socket");
-                            None
-                        }
-                    });
+            let channel = self.state_source.as_ref().and_then(|source| {
+                match source.serve(request_id, startup_mode) {
+                    Ok(channel) => Some(channel),
+                    Err(error) => {
+                        tracing::warn!(%request_id, %error, "Could not open UI state socket");
+                        None
+                    }
+                }
+            });
             if channel.is_some() {
                 command.env(STATE_CHANNEL_ENV, "1");
             } else {
@@ -200,7 +312,13 @@ impl UiSupervisor {
                     "Could not spawn UI process; retrying with native Wayland");
                 #[cfg(target_os = "linux")]
                 drop(state_channel);
-                return self.start_ui(state, request_id, UiBackend::Wayland);
+                return self.start_ui(
+                    state,
+                    request_id,
+                    UiBackend::Wayland,
+                    #[cfg(target_os = "linux")]
+                    startup_mode,
+                );
             }
             Err(error) => return Err(error),
         };
@@ -211,8 +329,11 @@ impl UiSupervisor {
             request_id: request_id.to_owned(),
             started,
             backend,
+            summon_forwarded: false,
             #[cfg(target_os = "linux")]
             state_channel,
+            #[cfg(target_os = "linux")]
+            startup_mode,
         });
 
         // The UI reports when it shows the bubble. EOF wakes the reaper on
@@ -232,8 +353,9 @@ impl UiSupervisor {
                 if ui.started != started || ui.child.id() != pid {
                     return;
                 }
-                // wait() closes stdin. Check for dismissal before calling it.
-                let retry = backend == UiBackend::XWayland && !shown && ui.child.stdin.is_some();
+                let retry = backend == UiBackend::XWayland && !shown && !ui.summon_forwarded;
+                #[cfg(target_os = "linux")]
+                let startup_mode = ui.startup_mode;
                 let status = match ui.child.wait() {
                     Ok(status) => status,
                     Err(error) => {
@@ -247,7 +369,11 @@ impl UiSupervisor {
                 if let Some(request_id) = retry_request {
                     tracing::warn!(%request_id, ?backend, %status,
                         "UI exited before showing the bubble; retrying with native Wayland");
-                    if let Err(error) = supervisor.start_ui(&mut state, &request_id, UiBackend::Wayland) {
+                    if let Err(error) = supervisor.start_ui(
+                        &mut state, &request_id, UiBackend::Wayland,
+                        #[cfg(target_os = "linux")]
+                        startup_mode,
+                    ) {
                         tracing::error!(%request_id, %error, "Could not start the native Wayland UI");
                     }
                 }
@@ -257,6 +383,13 @@ impl UiSupervisor {
             return Err(error);
         }
         tracing::info!(%request_id, pid, ?backend, "UI process spawned");
+        #[cfg(target_os = "linux")]
+        if let Some(ui) = &mut state.running
+            && startup_mode == BubbleMode::Move
+            && ui.state_channel.is_none()
+        {
+            ui.send(ChildCommand::Move, request_id)?;
+        }
         Ok(())
     }
 
@@ -267,14 +400,25 @@ impl UiSupervisor {
     }
 }
 
-pub(crate) fn listen_for_dismiss(window: tauri::WebviewWindow) -> io::Result<()> {
+pub(crate) fn listen_to_parent(window: WebviewWindow) -> io::Result<()> {
     thread::Builder::new()
-        .name("ui-dismiss".into())
+        .name("ui-parent".into())
         .spawn(move || {
-            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+            // The inherited pipe carries only parent instructions. EOF still
+            // closes the child if the parent disappears.
+            for line in io::stdin().lock().lines().map_while(Result::ok) {
+                let Some(command) = ChildCommand::parse(&line) else {
+                    tracing::warn!("Ignored unknown UI parent command");
+                    continue;
+                };
+                let target = window.clone();
+                if let Err(error) = window.run_on_main_thread(move || command.apply(&target)) {
+                    tracing::warn!(%error, "Could not dispatch UI parent command");
+                    break;
+                }
+            }
             if let Err(error) = window.close() {
                 tracing::warn!(%error, "Could not dismiss UI window");
-                use tauri::Manager;
                 window.app_handle().exit(0);
             }
         })?;
