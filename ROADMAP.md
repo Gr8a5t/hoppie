@@ -51,7 +51,7 @@ Goal: Hoppie appears on demand, over any app.
 Goal: you talk, Hoppie answers.
 
 - [x] **2.0 Voice decisions.** [Provider decision](docs/decisions/voice-providers.md)
-- [ ] **2.0b Piper benchmark.**
+- [x] **2.0b Piper benchmark.** Measured three voices on this laptop. The tested Piper setup exceeded the latency and memory budgets. [Benchmark](docs/decisions/tts-benchmark.md)
 - [ ] **2.1 Fake pipeline and bubble states.**
 - [ ] **2.2 Mic capture.**
 - [ ] **2.3 Groq STT.**
