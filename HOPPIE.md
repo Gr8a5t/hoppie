@@ -18,14 +18,18 @@ Hoppie is a proactive, voice-first desktop AI companion that understands a user'
 - The bubble uses XWayland when available on a Wayland desktop. Global hotkeys, overlays, and screen capture need Wayland-specific handling and fallbacks (CLI trigger, XDG portals).
 - Minimum supported: Ubuntu 22.04+.
 
+### Wayland trigger
+
+GNOME fires the shortcut on key press only. In v1, press once to start recording and press again to stop early. Recording stops automatically after about 1 second of silence and has a 30-second cap. Hold-to-talk waits for the XDG GlobalShortcuts portal.
+
 ## 3. Stack
 
 | Layer | Choice |
 |---|---|
 | Desktop shell | Tauri v2 (Rust core) |
 | UI | React + TypeScript (thin: bubble + settings only) |
-| Voice trigger | Push-to-talk hotkey (wake word is out of scope for now) |
-| Speech-to-text / text-to-speech | Cloud APIs behind provider traits (local opt-in later) |
+| Voice trigger | Press-to-start GNOME shortcut on Wayland |
+| Speech-to-text / text-to-speech | Groq STT behind a provider trait. TTS choice follows the Piper benchmark. |
 | Brain | Cloud LLM with tool calling (plain function calling for v1) |
 | Local data | SQLite (+ sqlite-vec later) |
 | Logging | Rust `tracing` + `tracing-appender` |
@@ -113,6 +117,10 @@ Two separate logs:
 
 Logging must stay off the hot path so idle RAM and CPU stay near zero.
 
+### Voice and audio privacy
+
+Keep audio in memory only. Never write audio to disk or log it. Voice logs contain only durations, byte counts, timings, and request IDs. The bubble shows `listening` whenever the microphone is open. Only the daemon reads API keys. Keep API keys out of the UI process.
+
 ## 9. Pipeline
 
 ```
@@ -122,13 +130,13 @@ Trigger → Capture → STT → Context build → LLM + Tools (agent loop) → S
 ```
 
 - Local: trigger, mic capture, context build, tools, safety, memory.
-- Cloud: STT, LLM, TTS.
+- Cloud: STT and LLM. The TTS decision follows the Piper benchmark.
 - Stream every stage. Target first spoken word in under 1.5 seconds.
 - Proactive pipeline (later) is separate and light: scheduler or inotify event → check SQLite → decide if worth interrupting → notification or short voice nudge.
 
 ## 10. Out of Scope (for now)
 
-Wake word, vision/screenshots, AT-SPI screen reading, MCP, Windows support, Wayland polish, local STT/LLM/TTS, payments, multi-device sync. Do not build these until the roadmap reaches them.
+Wake word, vision/screenshots, AT-SPI screen reading, MCP, Windows support, Wayland polish, local STT and LLM, payments, multi-device sync. Do not build these until the roadmap reaches them.
 
 ## 11. How to Work (rules for the coding agent)
 

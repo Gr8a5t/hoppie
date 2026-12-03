@@ -50,13 +50,16 @@ Goal: Hoppie appears on demand, over any app.
 ## Phase 2: Voice loop 🎙️
 Goal: you talk, Hoppie answers.
 
-- [ ] **2.1 Mic capture** while the key is held (PipeWire/PulseAudio). Audio is never written to logs.
-- [ ] **2.2 STT provider trait + one cloud implementation.** Your speech appears as text.
-- [ ] **2.3 LLM provider trait + one cloud implementation.** Text in, reply out. Dev key from `.env`.
-- [ ] **2.4 TTS provider trait + one cloud implementation.** Hoppie speaks the reply.
-- [ ] **2.5 Streaming + latency tuning.** Stream every stage. Target first spoken word under 1.5 s.
-- [ ] **2.6 Offline handling.** Friendly spoken/visual message when there is no internet.
-- [ ] **2.7 RAM + data usage check.**
+- [x] **2.0 Voice decisions.** [Provider decision](docs/decisions/voice-providers.md)
+- [ ] **2.0b Piper benchmark.**
+- [ ] **2.1 Fake pipeline and bubble states.**
+- [ ] **2.2 Mic capture.**
+- [ ] **2.3 Groq STT.**
+- [ ] **2.4 LLM provider.**
+- [ ] **2.5 TTS provider and playback.**
+- [ ] **2.6 Streaming and latency tuning.**
+- [ ] **2.7 Offline handling.**
+- [ ] **2.8 RAM, CPU, and data check.**
 
 ## Phase 3: Agent and tools ⚙️
 Goal: Hoppie can do things, safely.
