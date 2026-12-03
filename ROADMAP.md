@@ -51,15 +51,16 @@ Goal: Hoppie appears on demand, over any app.
 Goal: you talk, Hoppie answers.
 
 - [x] **2.0 Voice decisions.** [Provider decision](docs/decisions/voice-providers.md)
-- [x] **2.0b Piper benchmark.** Measured three voices on this laptop. The tested Piper setup exceeded the latency and memory budgets. [Benchmark](docs/decisions/tts-benchmark.md)
+- [x] **2.0b Piper benchmark.** Measured three voices on this laptop. The tested setup exceeded the latency and memory budgets and was rejected for v1 TTS. [Benchmark](docs/decisions/tts-benchmark.md)
+- [x] **2.0c TTS decision.** Groq Orpheus is provisional pending the owner's manual test and console checks. [Provider decision](docs/decisions/voice-providers.md#text-to-speech)
 - [ ] **2.1 Fake pipeline and bubble states.**
 - [ ] **2.2 Mic capture.**
 - [ ] **2.3 Groq STT.**
 - [ ] **2.4 LLM provider.**
-- [ ] **2.5 TTS provider and playback.**
+- [ ] **2.5 Groq TTS provider, sentence splitting and playback.**
 - [ ] **2.6 Streaming and latency tuning.**
 - [ ] **2.7 Offline handling.**
-- [ ] **2.8 RAM, CPU, and data check.**
+- [ ] **2.8 RAM, CPU, and data check.** Measure audio download data usage.
 
 ## Phase 3: Agent and tools ⚙️
 Goal: Hoppie can do things, safely.

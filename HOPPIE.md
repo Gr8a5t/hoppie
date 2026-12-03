@@ -29,7 +29,8 @@ GNOME fires the shortcut on key press only. In v1, press once to start recording
 | Desktop shell | Tauri v2 (Rust core) |
 | UI | React + TypeScript (thin: bubble + settings only) |
 | Voice trigger | Press-to-start GNOME shortcut on Wayland |
-| Speech-to-text / text-to-speech | Groq STT behind a provider trait. TTS choice follows the Piper benchmark. |
+| Speech-to-text | Groq cloud `whisper-large-v3-turbo` via `SttProvider` |
+| Text-to-speech | Groq cloud Orpheus `canopylabs/orpheus-v1-english` via `TtsProvider` (**provisional**) |
 | Brain | Cloud LLM with tool calling (plain function calling for v1) |
 | Local data | SQLite (+ sqlite-vec later) |
 | Logging | Rust `tracing` + `tracing-appender` |
@@ -130,7 +131,7 @@ Trigger → Capture → STT → Context build → LLM + Tools (agent loop) → S
 ```
 
 - Local: trigger, mic capture, context build, tools, safety, memory.
-- Cloud: STT and LLM. The TTS decision follows the Piper benchmark.
+- The LLM runs in the cloud. Groq provides cloud STT and is the provisional cloud TTS choice. [Voice provider decisions](docs/decisions/voice-providers.md)
 - Stream every stage. Target first spoken word in under 1.5 seconds.
 - Proactive pipeline (later) is separate and light: scheduler or inotify event → check SQLite → decide if worth interrupting → notification or short voice nudge.
 

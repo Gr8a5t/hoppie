@@ -76,6 +76,10 @@ Cells show **median / worst** across the five trials.
 | Ryan | 2 | Medium | 250.1 / 253.1 | 242.4 / 246.2 | 195.6 / 196.1 |
 | Ryan | 2 | Long | 399.9 / 439.3 | 392.9 / 432.3 | 197.4 / 197.8 |
 
+In `trials.json`, **172.76 MB PSS** is the lowest individual Piper synthesis peak across all 90 trials. It came from the fifth Ryan Low short-sentence trial with one thread. That group's five per-trial peaks had a **173.4 MB median** and a **174.2 MB worst**.
+
+The **432.3 MB PSS** value is the highest per-trial peak across the five Ryan Low long-sentence trials with two threads. It is the lowest worst-case peak among the long-sentence groups. The two-thread group's median was **392.9 MB**, and the lightest individual long-sentence trial peaked at **388.55 MB** with one thread.
+
 ## Combined RAM during playback
 
 The release bubble ran under XWayland on GNOME Wayland. It warmed up for 55 seconds with `HOPPIE_DEMO_STATES=1`. On each speaking transition, PipeWire's `pw-play` started playing the generated short sentence. The harness took one RAM reading before asking the same Piper worker to synthesize the long sentence during the rest of playback.
@@ -105,13 +109,15 @@ PID      Name                         RSS (MB)     PSS (MB)
 
 ## Recommendation
 
-Use the planned cloud fallback for v1 TTS. Every tested combination of voice and thread count exceeded the cold first-audio and Piper memory limits. Even playback of the short clip alone exceeded the combined memory limit.
+Piper was rejected for v1 TTS. Every tested combination of voice and thread count exceeded the cold first-audio and Piper memory limits. Even playback of the short clip alone exceeded the combined memory limit. [Provisional Groq TTS decision](voice-providers.md#text-to-speech)
 
-| Budget | Best observed result |
+| Budget | Best observed result and measurement |
 | --- | ---: |
-| Piper peak PSS at most 100 MB | 172.76 MB |
-| First audio under 500 ms from cold launch | 905 ms |
-| Total PSS while speaking at most 340 MB | 397.05 MB during short-only playback |
+| Piper peak PSS at most 100 MB | 172.76 MB, lowest individual synthesis peak |
+| First audio under 500 ms from cold launch | 905 ms, fastest individual trial |
+| Total PSS while speaking at most 340 MB | 397.05 MB, lowest combined PSS snapshot during short-only playback |
+
+The lowest peak across the full playback runs was **494.47 MB combined PSS**. Those runs also requested long-sentence synthesis during short-clip playback.
 
 Loading the model ahead of time gave all short trials first PCM within 500 ms. Every medium and long group still missed that limit on its worst run after loading, and keeping Piper loaded would add to Hoppie's idle footprint. The fastest short voice was Ryan, whose model card lists noncommercial dataset terms. The result applies to the tested Piper Python package and CPU settings.
 
