@@ -17,6 +17,8 @@ mod triggers;
 #[cfg(target_os = "linux")]
 mod ui_channel;
 mod ui_process;
+#[cfg(target_os = "linux")]
+mod voice;
 
 use std::sync::Arc;
 use tauri::{Manager, RunEvent};

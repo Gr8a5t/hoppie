@@ -11,7 +11,10 @@ use std::{
 use crate::{
     bubble_move::{BubbleMode, BubbleMove},
     bubble_position::PositionStore,
+    config::fake_voice,
+    events::BubbleState,
     ui_channel::{STATE_CHANNEL_ENV, StateChannel, StateSource},
+    voice::{VoicePipeline, VoiceTurn},
 };
 use crate::{
     events::dismiss_or_leave_move,
@@ -133,6 +136,8 @@ struct RunningUi {
     state_channel: Option<StateChannel>,
     #[cfg(target_os = "linux")]
     startup_mode: BubbleMode,
+    #[cfg(target_os = "linux")]
+    voice: Option<VoiceTurn>,
 }
 
 impl RunningUi {
@@ -192,21 +197,39 @@ pub(crate) struct UiSupervisor {
     backend: UiBackend,
     #[cfg(target_os = "linux")]
     state_source: Option<StateSource>,
+    #[cfg(target_os = "linux")]
+    voice_pipeline: Option<VoicePipeline>,
 }
 
 impl UiSupervisor {
     pub fn new(backend: UiBackend) -> Self {
+        #[cfg(target_os = "linux")]
+        let state_source = match StateSource::from_environment() {
+            Ok(source) => Some(source),
+            Err(error) => {
+                tracing::error!(%error, "UI state channel unavailable");
+                None
+            }
+        };
+        #[cfg(target_os = "linux")]
+        let voice_pipeline = if fake_voice::enabled() && state_source.is_some() {
+            match VoicePipeline::new() {
+                Ok(pipeline) => Some(pipeline),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not start fake voice pipeline");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Self {
             state: Mutex::default(),
             backend,
             #[cfg(target_os = "linux")]
-            state_source: match StateSource::from_environment() {
-                Ok(source) => Some(source),
-                Err(error) => {
-                    tracing::error!(%error, "UI state channel unavailable");
-                    None
-                }
-            },
+            state_source,
+            #[cfg(target_os = "linux")]
+            voice_pipeline,
         }
     }
 
@@ -221,17 +244,33 @@ impl UiSupervisor {
         }
         state.reap_exited()?;
         if let Some(ui) = &mut state.running {
+            #[cfg(target_os = "linux")]
+            if let Some(turn) = &ui.voice {
+                return turn.summon();
+            }
             // Only the UI knows whether Escape or inactivity already ended move mode.
             ui.summon_forwarded = true;
             return ui.send(ChildCommand::Summon, request_id);
         }
 
+        #[cfg(target_os = "linux")]
+        let voice = self.voice_pipeline.as_ref().and_then(|pipeline| {
+            match pipeline.begin(self, request_id) {
+                Ok(turn) => Some(turn),
+                Err(error) => {
+                    tracing::warn!(%request_id, %error, "Could not start voice turn");
+                    None
+                }
+            }
+        });
         self.start_ui(
             &mut state,
             request_id,
             self.backend,
             #[cfg(target_os = "linux")]
             BubbleMode::Normal,
+            #[cfg(target_os = "linux")]
+            voice,
         )
     }
 
@@ -243,6 +282,14 @@ impl UiSupervisor {
         }
         state.reap_exited()?;
         if let Some(ui) = &mut state.running {
+            if let Some(turn) = ui.voice.take() {
+                turn.move_requested();
+                if let Some(channel) = &ui.state_channel
+                    && let Err(error) = channel.send_state(BubbleState::Idle, &ui.request_id)
+                {
+                    tracing::warn!(%request_id, %error, "Could not reset voice display for move mode");
+                }
+            }
             ui.startup_mode = BubbleMode::Move;
             if let Some(channel) = &ui.state_channel
                 && channel.send_mode(BubbleMode::Move, request_id).is_ok()
@@ -251,7 +298,7 @@ impl UiSupervisor {
             }
             return ui.send(ChildCommand::Move, request_id);
         }
-        self.start_ui(&mut state, request_id, self.backend, BubbleMode::Move)
+        self.start_ui(&mut state, request_id, self.backend, BubbleMode::Move, None)
     }
 
     #[cfg(target_os = "linux")]
@@ -270,12 +317,47 @@ impl UiSupervisor {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn voice_display(&self, request_id: &str, bubble: BubbleState, close: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(ui) = state
+            .running
+            .as_mut()
+            .filter(|ui| ui.request_id == request_id)
+        else {
+            return false;
+        };
+        let (Some(turn), Some(channel)) = (&mut ui.voice, &ui.state_channel) else {
+            return false;
+        };
+        let published = if turn.state == bubble {
+            true
+        } else {
+            turn.state = bubble;
+            match channel.send_state(bubble, request_id) {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%request_id, %error, "Could not display voice state");
+                    false
+                }
+            }
+        };
+        if close || !published {
+            // EOF closes the UI through its existing state-channel shutdown path.
+            ui.summon_forwarded = true;
+            ui.voice = None;
+            channel.close_stream();
+        }
+        published
+    }
+
     fn start_ui(
         self: &Arc<Self>,
         state: &mut ChildState,
         request_id: &str,
         backend: UiBackend,
         #[cfg(target_os = "linux")] startup_mode: BubbleMode,
+        #[cfg(target_os = "linux")] voice: Option<VoiceTurn>,
     ) -> io::Result<()> {
         let mut command = Command::new(env::current_exe()?);
         let started = Instant::now();
@@ -283,7 +365,11 @@ impl UiSupervisor {
         #[cfg(target_os = "linux")]
         let state_channel = {
             let channel = self.state_source.as_ref().and_then(|source| {
-                match source.serve(request_id, startup_mode) {
+                match source.serve(
+                    request_id,
+                    startup_mode,
+                    voice.as_ref().map(|turn| turn.state),
+                ) {
                     Ok(channel) => Some(channel),
                     Err(error) => {
                         tracing::warn!(%request_id, %error, "Could not open UI state socket");
@@ -318,12 +404,16 @@ impl UiSupervisor {
                     UiBackend::Wayland,
                     #[cfg(target_os = "linux")]
                     startup_mode,
+                    #[cfg(target_os = "linux")]
+                    voice,
                 );
             }
             Err(error) => return Err(error),
         };
         let pid = child.id();
         let output = child.stdout.take().expect("UI stdout is piped");
+        #[cfg(target_os = "linux")]
+        let voice = voice.filter(|_| state_channel.is_some());
         state.running = Some(RunningUi {
             child,
             request_id: request_id.to_owned(),
@@ -334,6 +424,8 @@ impl UiSupervisor {
             state_channel,
             #[cfg(target_os = "linux")]
             startup_mode,
+            #[cfg(target_os = "linux")]
+            voice,
         });
 
         // The UI reports when it shows the bubble. EOF wakes the reaper on
@@ -365,6 +457,8 @@ impl UiSupervisor {
                 };
                 ui.finish(status);
                 let retry_request = retry.then(|| ui.request_id.clone());
+                #[cfg(target_os = "linux")]
+                let voice = if retry { ui.voice.take() } else { None };
                 state.running = None;
                 if let Some(request_id) = retry_request {
                     tracing::warn!(%request_id, ?backend, %status,
@@ -373,6 +467,8 @@ impl UiSupervisor {
                         &mut state, &request_id, UiBackend::Wayland,
                         #[cfg(target_os = "linux")]
                         startup_mode,
+                        #[cfg(target_os = "linux")]
+                        voice,
                     ) {
                         tracing::error!(%request_id, %error, "Could not start the native Wayland UI");
                     }

@@ -40,7 +40,7 @@ impl UiMessage {
 }
 
 enum ChannelCommand {
-    Mode(BubbleMode, String),
+    Update(UiMessage, String),
     Stop,
 }
 
@@ -61,11 +61,12 @@ impl StateSource {
         &self,
         request_id: &str,
         initial_mode: BubbleMode,
+        voice_state: Option<BubbleState>,
     ) -> io::Result<StateChannel> {
         let socket = RuntimeSocket::bind_ui(self.path.clone())?;
         let listener = socket.listener()?;
         let (commands, incoming) = mpsc::channel();
-        let demo = self.demo;
+        let demo = self.demo && voice_state.is_none();
         let worker_request = request_id.to_owned();
         thread::Builder::new()
             .name("ui-state-send".into())
@@ -73,14 +74,25 @@ impl StateSource {
                 let request_id = worker_request;
                 let result: io::Result<()> = (|| {
                     let (mut stream, _) = listener.accept()?;
-                    let (mode, mode_request) = match incoming.try_recv() {
-                        Ok(ChannelCommand::Mode(mode, request)) => (mode, request),
-                        Ok(ChannelCommand::Stop) | Err(TryRecvError::Disconnected) => return Ok(()),
-                        Err(TryRecvError::Empty) => (initial_mode, request_id.clone()),
-                    };
+                    let (mut state, mut state_request) =
+                        (voice_state.unwrap_or_default(), request_id.clone());
+                    let (mut mode, mut mode_request) = (initial_mode, request_id.clone());
+                    loop {
+                        match incoming.try_recv() {
+                            Ok(ChannelCommand::Update(UiMessage::State(value), request)) => {
+                                (state, state_request) = (value, request);
+                            }
+                            Ok(ChannelCommand::Update(UiMessage::Mode(value), request)) => {
+                                (mode, mode_request) = (value, request);
+                            }
+                            Ok(ChannelCommand::Stop) | Err(TryRecvError::Disconnected) => {
+                                return Ok(());
+                            }
+                            Err(TryRecvError::Empty) => break,
+                        }
+                    }
                     stream.set_write_timeout(Some(Duration::from_millis(250)))?;
-                    let mut state = BubbleState::Idle;
-                    UiMessage::State(state).send(&mut stream, &request_id)?;
+                    UiMessage::State(state).send(&mut stream, &state_request)?;
                     UiMessage::Mode(mode).send(&mut stream, &mode_request)?;
                     let mut next_demo = Instant::now() + DEMO_INTERVAL;
                     loop {
@@ -91,8 +103,8 @@ impl StateSource {
                             incoming.recv().map_err(|_| RecvTimeoutError::Disconnected)
                         };
                         match command {
-                            Ok(ChannelCommand::Mode(mode, request)) => {
-                                UiMessage::Mode(mode).send(&mut stream, &request)?;
+                            Ok(ChannelCommand::Update(message, request)) => {
+                                message.send(&mut stream, &request)?
                             }
                             Err(RecvTimeoutError::Timeout) => {
                                 state = state.next();
@@ -121,8 +133,21 @@ pub(crate) struct StateChannel {
 
 impl StateChannel {
     pub(crate) fn send_mode(&self, mode: BubbleMode, request_id: &str) -> io::Result<()> {
+        self.send(UiMessage::Mode(mode), request_id)
+    }
+
+    pub(crate) fn send_state(&self, state: BubbleState, request_id: &str) -> io::Result<()> {
+        self.send(UiMessage::State(state), request_id)
+    }
+
+    pub(crate) fn close_stream(&self) {
+        // Keep the address reachable so a child still starting can connect and get EOF.
+        let _ = self.commands.send(ChannelCommand::Stop);
+    }
+
+    fn send(&self, message: UiMessage, request_id: &str) -> io::Result<()> {
         self.commands
-            .send(ChannelCommand::Mode(mode, request_id.to_owned()))
+            .send(ChannelCommand::Update(message, request_id.to_owned()))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "UI state sender has stopped"))
     }
 }
@@ -233,6 +258,10 @@ fn parse_message(payload: &[u8]) -> Option<UiMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        fs,
+        os::unix::{fs::DirBuilderExt, net::UnixStream},
+    };
 
     #[test]
     fn accepts_only_known_states_and_modes_in_single_field_frames() {
@@ -284,5 +313,33 @@ mod tests {
             assert_eq!(read_message(&mut input, &mut line).unwrap(), expected);
             assert!(line.len() <= MAX_STATE_LINE + 1);
         }
+    }
+
+    #[test]
+    fn a_close_queued_before_connection_still_delivers_eof() {
+        let request_id = crate::logging::new_request_id();
+        let runtime = env::temp_dir().join(format!("hoppie-ui-test-{request_id}"));
+        fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+        let source = StateSource {
+            path: runtime.join("hoppie/ui.sock"),
+            demo: false,
+        };
+        let channel = source
+            .serve(
+                &request_id,
+                BubbleMode::Normal,
+                Some(BubbleState::Listening),
+            )
+            .unwrap();
+        channel.close_stream();
+
+        let mut stream = UnixStream::connect(&source.path).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
+        drop(channel);
+        assert!(!source.path.exists());
+        fs::remove_dir_all(runtime).unwrap();
     }
 }

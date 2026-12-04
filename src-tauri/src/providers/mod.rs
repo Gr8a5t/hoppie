@@ -1,3 +1,3 @@
-mod llm;
-mod stt;
-mod tts;
+pub(crate) mod llm;
+pub(crate) mod stt;
+pub(crate) mod tts;

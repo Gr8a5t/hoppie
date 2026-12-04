@@ -88,6 +88,7 @@ hoppie/
 └── src-tauri/src/         ← Rust core
     ├── triggers/          ← hotkey.rs, tray.rs, cli.rs (later: wakeword.rs)
     ├── audio/             ← capture, playback
+    ├── voice/             ← turn state machine, orchestration and fakes
     ├── providers/
     │   ├── stt/           ← trait + implementations
     │   ├── llm/
@@ -100,6 +101,10 @@ hoppie/
     ├── proactive/         ← scheduler, nudge rules (later)
     ├── platform/          ← linux/ now, windows/ later
     ├── events.rs          ← internal event bus
+    ├── ui_process.rs      ← bubble child launcher and supervisor
+    ├── ui_channel.rs      ← state and mode messages over ui.sock
+    ├── bubble_move.rs     ← move mode and position save timer
+    ├── bubble_position.rs ← saved position storage and validation
     └── config.rs          ← hotkey, provider choice, feature flags
 ```
 

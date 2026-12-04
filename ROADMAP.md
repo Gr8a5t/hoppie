@@ -53,7 +53,7 @@ Goal: you talk, Hoppie answers.
 - [x] **2.0 Voice decisions.** [Provider decision](docs/decisions/voice-providers.md)
 - [x] **2.0b Piper benchmark.** Measured three voices on this laptop. The tested setup exceeded the latency and memory budgets and was rejected for v1 TTS. [Benchmark](docs/decisions/tts-benchmark.md)
 - [x] **2.0c TTS decision.** Groq Orpheus is provisional pending the owner's manual test and console checks. [Provider decision](docs/decisions/voice-providers.md#text-to-speech)
-- [ ] **2.1 Fake pipeline and bubble states.**
+- [x] **2.1 Fake pipeline and bubble states.** `HOPPIE_FAKE_VOICE=1` enables cancellable simulated turns over `ui.sock`. Verified on GNOME Wayland with the XWayland bubble. [Decision](docs/decisions/voice-pipeline.md)
 - [ ] **2.2 Mic capture.**
 - [ ] **2.3 Groq STT.**
 - [ ] **2.4 LLM provider.**

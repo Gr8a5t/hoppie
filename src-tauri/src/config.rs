@@ -16,6 +16,21 @@ pub const WAKE_WORD_ENABLED: bool = false;
 pub const VISION_ENABLED: bool = false;
 pub const MCP_ENABLED: bool = false;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod fake_voice {
+    use std::time::Duration;
+
+    pub const LISTENING_CAP: Duration = Duration::from_millis(2500);
+    pub const STT_DELAY: Duration = Duration::from_millis(600);
+    pub const LLM_DELAY: Duration = Duration::from_millis(900);
+    pub const TTS_MS_PER_WORD: u64 = 250;
+    pub const AUTO_CLOSE_DELAY: Duration = Duration::from_millis(3000);
+
+    pub fn enabled() -> bool {
+        std::env::var_os("HOPPIE_FAKE_VOICE").is_some_and(|value| value == "1")
+    }
+}
+
 pub struct FeatureFlags {
     pub wake_word: bool,
     pub vision: bool,
