@@ -54,6 +54,7 @@ Goal: you talk, Hoppie answers.
 - [x] **2.0b Piper benchmark.** Measured three voices on this laptop. The tested setup exceeded the latency and memory budgets and was rejected for v1 TTS. [Benchmark](docs/decisions/tts-benchmark.md)
 - [x] **2.0c TTS decision.** Groq Orpheus is provisional pending the owner's manual test and console checks. [Provider decision](docs/decisions/voice-providers.md#text-to-speech)
 - [x] **2.1 Fake pipeline and bubble states.** `HOPPIE_FAKE_VOICE=1` enables cancellable simulated turns over `ui.sock`. Verified on GNOME Wayland with the XWayland bubble. [Decision](docs/decisions/voice-pipeline.md)
+- [x] **2.1b Draft flow and result card plan.** Record how users draft, review, tweak, and confirm. [Decision](docs/decisions/draft-flow.md)
 - [ ] **2.2 Mic capture.**
 - [ ] **2.3 Groq STT.**
 - [ ] **2.4 LLM provider.**
@@ -61,6 +62,10 @@ Goal: you talk, Hoppie answers.
 - [ ] **2.6 Streaming and latency tuning.**
 - [ ] **2.7 Offline handling.**
 - [ ] **2.8 RAM, CPU, and data check.** Measure audio download data usage.
+- [ ] **2.9 Result card.** Add a larger, clickable window with the mascot beside it. Display plain text or safe Markdown with raw HTML disabled. Keep card text in memory only and out of logs.
+  - Include follow-up, pin, copy, dismiss, and more in the toolbar. The `< >` maximize and minimize control switches among **compact** (first lines), **expanded** (full text, scrollable and selectable), and **minimized** (a small badge on the mascot with click-through restored).
+  - Flip the card to the other side of the mascot near screen edges and keep it inside the work area. Start with a spike on resizing the window under XWayland, with a second window as the fallback.
+- [ ] **2.10 Conversation mode.** After Hoppie finishes speaking, open a follow-up listening window of about 8 seconds with the bubble visibly in `listening`. Users can keep talking without pressing the shortcut for each turn.
 
 ## Phase 3: Agent and tools ⚙️
 Goal: Hoppie can do things, safely.
@@ -72,6 +77,7 @@ Goal: Hoppie can do things, safely.
 - [ ] **3.5 First tools:** `search_files`, `open_file`.
   - Done when: "Open my OS slides" works, and risky actions ask first.
 - [ ] **3.6 Security review** of safety gate and file tools (planner reviews).
+- [ ] **3.x Tools.** Add `save_note`, `read_selection`, and `draft_email`. Limit `draft_email` to preparing drafts and route every send action through the safety gate. [Draft flow](docs/decisions/draft-flow.md)
 
 ## Phase 4: Student brain 🎓
 Goal: Hoppie remembers your academic world.
