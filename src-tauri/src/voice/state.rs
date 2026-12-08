@@ -8,6 +8,7 @@ pub(crate) enum Event {
     MoveRequested,
     NoSpeech,
     RecordingFailed,
+    TranscriptionFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +36,7 @@ pub(super) fn next_state(state: State, event: Event) -> State {
     use State::*;
 
     match (state, event) {
-        (_, UiClosed | MoveRequested | NoSpeech | RecordingFailed) => Closed,
+        (_, UiClosed | MoveRequested | NoSpeech | RecordingFailed | TranscriptionFailed) => Closed,
         (Closed, Summon) => Listening,
         (Listening, Summon | StageComplete) => Thinking,
         (Thinking, StageComplete) => Speaking,

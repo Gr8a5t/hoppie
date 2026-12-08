@@ -89,11 +89,12 @@ hoppie/
     ├── triggers/          ← hotkey.rs, tray.rs, cli.rs (later: wakeword.rs)
     ├── audio/             ← capture, playback
     │   ├── capture.rs     ← recorder guard and blocking PCM reader
-    │   └── detector.rs    ← frame energy and listening deadlines
+    │   ├── detector.rs    ← frame energy and listening deadlines
+    │   └── wav.rs         ← in-memory WAV encoding for STT
     ├── voice/             ← turn state machine, orchestration and fakes
     │   └── microphone.rs  ← real listening stage and cancellation
     ├── providers/
-    │   ├── stt/           ← trait + implementations
+    │   ├── stt/           ← trait and Groq implementation
     │   ├── llm/
     │   └── tts/
     ├── agent/             ← the loop: think → tool → result → repeat
@@ -129,7 +130,7 @@ Logging must stay off the hot path so idle RAM and CPU stay near zero.
 
 ### Voice and audio privacy
 
-Keep audio in memory only. Never write audio to disk or log it. Voice logs contain only durations, byte counts, timings, and request IDs. The bubble shows `listening` whenever the microphone is open. Only the daemon reads API keys. Keep API keys out of the UI process.
+Keep audio in memory only. Never write audio to disk or log it. When Groq STT is enabled, the daemon sends the recording to Groq for transcription. Voice logs contain only durations, byte counts, timings, and request IDs. The bubble shows `listening` whenever the microphone is open. Only the daemon reads API keys. Keep API keys out of the UI process. [Groq STT](docs/decisions/groq-stt.md)
 
 ## 9. Pipeline
 
@@ -164,4 +165,4 @@ Wake word, vision/screenshots, AT-SPI screen reading, MCP, Windows support, Wayl
 
 ## 12. Current Status
 
-See `ROADMAP.md`. Current step: **Phase 0, scaffold the Tauri + React/TS app.**
+Phase 2, Voice loop, is in progress. [Milestone status](ROADMAP.md)

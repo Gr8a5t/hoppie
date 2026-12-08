@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(all(debug_assertions, target_os = "linux"))]
+pub(crate) use linux::display_transcript;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use linux::spawn_recorder;
 #[cfg(target_os = "linux")]

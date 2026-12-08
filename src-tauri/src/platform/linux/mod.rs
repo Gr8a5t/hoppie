@@ -15,6 +15,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(debug_assertions)]
+pub(crate) fn display_transcript(transcript: &str) -> io::Result<()> {
+    // Write to the controlling terminal. Debug formatting escapes terminal controls.
+    let mut terminal = File::options().write(true).open("/dev/tty")?;
+    writeln!(terminal, "\nGroq heard {transcript:?}\n")
+}
+
 pub(crate) fn lock_daemon() -> io::Result<File> {
     let directory = super::state_home()?.join("hoppie");
     fs::create_dir_all(&directory)?;

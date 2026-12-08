@@ -50,6 +50,26 @@ pub(crate) mod microphone {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod groq_stt {
+    use std::time::Duration;
+
+    pub const API_KEY_ENV: &str = "GROQ_API_KEY";
+    pub const ENDPOINT: &str = "https://api.groq.com/openai/v1/audio/transcriptions";
+    pub const MODEL: &str = "whisper-large-v3-turbo";
+    pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+    pub fn enabled() -> bool {
+        std::env::var_os("HOPPIE_GROQ_STT").is_some_and(|value| value == "1")
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn show_transcript() -> bool {
+        std::env::var_os("HOPPIE_SHOW_TRANSCRIPT").is_some_and(|value| value == "1")
+    }
+}
+
 pub struct FeatureFlags {
     pub wake_word: bool,
     pub vision: bool,

@@ -5,7 +5,10 @@ use std::{
     process::{self, Child, Command, Stdio},
 };
 
-use crate::config::microphone::{FRAME_MS, SAMPLE_RATE};
+use crate::config::{
+    groq_stt::API_KEY_ENV,
+    microphone::{FRAME_MS, SAMPLE_RATE},
+};
 
 const PR_SET_PDEATHSIG: c_int = 1;
 const SIGKILL: c_ulong = 9;
@@ -72,6 +75,7 @@ pub(crate) fn open_recorder() -> io::Result<(&'static str, Child)> {
 pub(crate) fn spawn_recorder(command: &mut Command) -> io::Result<Child> {
     let daemon = process::id();
     command
+        .env_remove(API_KEY_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

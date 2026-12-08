@@ -25,7 +25,7 @@ impl CancelToken {
                     deadline = started + RECORDING_CAP;
                     timeout = End::Cap;
                 }
-                Ok(Signal::UiReady) => continue,
+                Ok(Signal::UiReady | Signal::Transcript(_)) => continue,
                 Err(RecvTimeoutError::Disconnected) => return Stop::Interrupted(Event::UiClosed),
                 Err(RecvTimeoutError::Timeout) => return Stop::Deadline(timeout),
             }
@@ -47,7 +47,7 @@ impl Turn {
             }
         }
 
-        let sender = self.signals.clone();
+        let sender = self.cancel.signals.clone();
         let recorder = Recorder::open(move |notice| {
             let _ = sender.send(Signal::Mic(notice));
         })

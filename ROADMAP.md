@@ -5,7 +5,7 @@
 
 **Status key:** `[ ]` not started · `[~]` in progress · `[x]` done and tested
 
-**Current step: Phase 0, Milestone 0.1**
+**Phase 2 is in progress.**
 
 ---
 
@@ -57,7 +57,7 @@ Goal: you talk, Hoppie answers.
 - [x] **2.1b Draft flow and result card plan.** Record how users draft, review, tweak, and confirm. [Decision](docs/decisions/draft-flow.md)
 - [x] **2.1c Memory and agent design.** Record the memory tiers, tool result delivery, confirmations, and the authorization check. [Memory design](docs/decisions/memory-design.md) · [Agent plumbing](docs/decisions/agent-plumbing.md)
 - [x] **2.2 Mic capture.** Opt-in recording with silence detection and recorder cleanup. Verified on GNOME Wayland, including Esc and tray Quit during capture. [Decision and measurements](docs/decisions/mic-capture.md)
-- [ ] **2.3 Groq STT.**
+- [x] **2.3 Groq STT.** Opt-in, cancellable transcription with `whisper-large-v3-turbo`. Verified a full turn on GNOME Wayland with the XWayland bubble and generated speech. [Decision and verification](docs/decisions/groq-stt.md)
 - [ ] **2.4 LLM provider.**
 - [ ] **2.5 Groq TTS provider, sentence splitting and playback.**
 - [ ] **2.6 Streaming and latency tuning.**

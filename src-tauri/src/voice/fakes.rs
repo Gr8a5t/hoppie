@@ -2,7 +2,11 @@ use std::time::Duration;
 
 use crate::{
     config::fake_voice::{LLM_DELAY, STT_DELAY, TTS_MS_PER_WORD},
-    providers::{llm::LlmProvider, stt::SttProvider, tts::TtsProvider},
+    providers::{
+        llm::LlmProvider,
+        stt::{SttError, SttProvider},
+        tts::TtsProvider,
+    },
 };
 
 use super::{CancelToken, Event};
@@ -10,8 +14,8 @@ use super::{CancelToken, Event};
 pub(super) struct FakeStt;
 
 impl SttProvider for FakeStt {
-    fn transcribe(&self, cancel: &CancelToken) -> Result<String, Event> {
-        cancel.wait(STT_DELAY)?;
+    fn transcribe(&self, _pcm: Vec<u8>, cancel: &CancelToken) -> Result<String, SttError> {
+        cancel.wait(STT_DELAY).map_err(SttError::Interrupted)?;
         Ok("When is my next lecture?".into())
     }
 }
