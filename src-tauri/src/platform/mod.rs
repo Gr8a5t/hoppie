@@ -1,9 +1,11 @@
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::spawn_recorder;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{
-    ControlSocket, RuntimeSocket, connect_ui_socket, lock_daemon, send_control_command,
-    ui_socket_path,
+    ControlSocket, RuntimeSocket, connect_ui_socket, lock_daemon, open_recorder,
+    send_control_command, ui_socket_path,
 };
 
 use std::{env, io, path::PathBuf, process::Command};

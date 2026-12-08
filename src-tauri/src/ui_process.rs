@@ -436,7 +436,16 @@ impl UiSupervisor {
             .spawn(move || {
                 let mut shown = false;
                 for line in BufReader::new(output).split(b'\n').map_while(Result::ok) {
-                    shown |= line == UI_READY.as_bytes();
+                    if !shown && line == UI_READY.as_bytes() {
+                        shown = true;
+                        #[cfg(target_os = "linux")]
+                        if let Some(turn) = supervisor.state.lock().unwrap().running.as_ref()
+                            .filter(|ui| ui.started == started && ui.child.id() == pid)
+                            .and_then(|ui| ui.voice.as_ref())
+                        {
+                            turn.ui_ready();
+                        }
+                    }
                 }
                 let mut state = supervisor.state.lock().unwrap();
                 let Some(ui) = &mut state.running else {
@@ -490,9 +499,20 @@ impl UiSupervisor {
     }
 
     pub fn shutdown(&self) -> io::Result<()> {
-        let mut state = self.state.lock().unwrap();
-        state.quitting = true;
-        state.kill_and_wait()
+        {
+            let mut state = self.state.lock().unwrap();
+            state.quitting = true;
+            #[cfg(target_os = "linux")]
+            if let Some(ui) = &mut state.running {
+                ui.voice = None;
+            }
+            state.kill_and_wait()?;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(pipeline) = &self.voice_pipeline {
+            pipeline.shutdown()?;
+        }
+        Ok(())
     }
 }
 

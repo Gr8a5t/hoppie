@@ -88,7 +88,10 @@ hoppie/
 └── src-tauri/src/         ← Rust core
     ├── triggers/          ← hotkey.rs, tray.rs, cli.rs (later: wakeword.rs)
     ├── audio/             ← capture, playback
+    │   ├── capture.rs     ← recorder guard and blocking PCM reader
+    │   └── detector.rs    ← frame energy and listening deadlines
     ├── voice/             ← turn state machine, orchestration and fakes
+    │   └── microphone.rs  ← real listening stage and cancellation
     ├── providers/
     │   ├── stt/           ← trait + implementations
     │   ├── llm/
@@ -100,6 +103,7 @@ hoppie/
     ├── logging/           ← tracing setup, rotation, redaction
     ├── proactive/         ← scheduler, nudge rules (later)
     ├── platform/          ← linux/ now, windows/ later
+    │   └── linux/microphone.rs ← recorder commands and parent-death signaling
     ├── events.rs          ← internal event bus
     ├── ui_process.rs      ← bubble child launcher and supervisor
     ├── ui_channel.rs      ← state and mode messages over ui.sock

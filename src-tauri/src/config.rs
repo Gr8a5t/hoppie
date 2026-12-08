@@ -31,6 +31,25 @@ pub(crate) mod fake_voice {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod microphone {
+    use std::time::Duration;
+
+    pub const SAMPLE_RATE: usize = 16_000;
+    pub const FRAME_MS: usize = 20;
+    pub const CALIBRATION: Duration = Duration::from_millis(300);
+    pub const SILENCE: Duration = Duration::from_millis(1000);
+    pub const NO_SPEECH_TIMEOUT: Duration = Duration::from_secs(4);
+    pub const RECORDING_CAP: Duration = Duration::from_secs(30);
+    pub const UI_READY_TIMEOUT: Duration = Duration::from_secs(4);
+    pub const MIN_RMS: u64 = 256;
+    pub const NOISE_MULTIPLIER: u64 = 3;
+
+    pub fn enabled() -> bool {
+        std::env::var_os("HOPPIE_REAL_MIC").is_some_and(|value| value == "1")
+    }
+}
+
 pub struct FeatureFlags {
     pub wake_word: bool,
     pub vision: bool,

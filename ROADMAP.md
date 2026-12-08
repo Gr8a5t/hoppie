@@ -55,7 +55,8 @@ Goal: you talk, Hoppie answers.
 - [x] **2.0c TTS decision.** Groq Orpheus is provisional pending the owner's manual test and console checks. [Provider decision](docs/decisions/voice-providers.md#text-to-speech)
 - [x] **2.1 Fake pipeline and bubble states.** `HOPPIE_FAKE_VOICE=1` enables cancellable simulated turns over `ui.sock`. Verified on GNOME Wayland with the XWayland bubble. [Decision](docs/decisions/voice-pipeline.md)
 - [x] **2.1b Draft flow and result card plan.** Record how users draft, review, tweak, and confirm. [Decision](docs/decisions/draft-flow.md)
-- [ ] **2.2 Mic capture.**
+- [x] **2.1c Memory and agent design.** Record the memory tiers, tool result delivery, confirmations, and the authorization check. [Memory design](docs/decisions/memory-design.md) · [Agent plumbing](docs/decisions/agent-plumbing.md)
+- [x] **2.2 Mic capture.** Opt-in recording with silence detection and recorder cleanup. Verified on GNOME Wayland, including Esc and tray Quit during capture. [Decision and measurements](docs/decisions/mic-capture.md)
 - [ ] **2.3 Groq STT.**
 - [ ] **2.4 LLM provider.**
 - [ ] **2.5 Groq TTS provider, sentence splitting and playback.**
