@@ -10,6 +10,7 @@ pub(crate) enum Failure {
     MicInputSaturated,
     RecordingFailed,
     TranscriptionFailed,
+    LlmFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

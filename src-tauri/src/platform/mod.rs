@@ -10,6 +10,18 @@ pub(crate) use linux::{
 
 use std::{env, io, path::PathBuf, process::Command};
 
+#[cfg(target_os = "linux")]
+pub(crate) fn release_unused_heap() {
+    #[cfg(target_env = "gnu")]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: glibc's thread-safe allocator releases only free pages.
+        unsafe { malloc_trim(0) };
+    }
+}
+
 pub(crate) fn child_environment(command: &mut Command) {
     const ALLOWED: &[&str] = &[
         "PATH",

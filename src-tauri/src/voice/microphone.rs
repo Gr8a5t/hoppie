@@ -33,7 +33,7 @@ impl CancelToken {
                     deadline = started + RECORDING_CAP;
                     timeout = End::Cap;
                 }
-                Ok(Signal::UiReady | Signal::Transcript(_)) => continue,
+                Ok(Signal::UiReady | Signal::HttpReady) => continue,
                 Err(RecvTimeoutError::Disconnected) => return Stop::Interrupted(Event::UiClosed),
                 Err(RecvTimeoutError::Timeout) => return Stop::Deadline(timeout),
             }

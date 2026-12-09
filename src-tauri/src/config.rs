@@ -77,6 +77,23 @@ pub(crate) mod groq_stt {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod llm {
+    use std::time::Duration;
+
+    pub const BASE_URL: &str = "https://integrate.api.nvidia.com/v1";
+    pub const MODEL: &str = "nvidia/nemotron-3.5-bolt-e4b";
+    pub const API_KEY_ENV: &str = "LLM_API_KEY";
+    pub const THINKING_ENABLED: bool = false;
+    pub const HISTORY_TURNS: usize = 6;
+    pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+    pub fn enabled() -> bool {
+        std::env::var_os("HOPPIE_REAL_LLM").is_some_and(|value| value == "1")
+    }
+}
+
 pub struct FeatureFlags {
     pub wake_word: bool,
     pub vision: bool,

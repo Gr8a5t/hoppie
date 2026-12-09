@@ -3,7 +3,7 @@ use std::time::Duration;
 use crate::{
     config::fake_voice::{LLM_DELAY, STT_DELAY, TTS_MS_PER_WORD},
     providers::{
-        llm::LlmProvider,
+        llm::{Exchange, LlmProvider},
         stt::{SttError, SttProvider},
         tts::TtsProvider,
     },
@@ -23,7 +23,13 @@ impl SttProvider for FakeStt {
 pub(super) struct FakeLlm;
 
 impl LlmProvider for FakeLlm {
-    fn reply(&self, _transcript: &str, cancel: &CancelToken) -> Result<String, Event> {
+    fn reply(
+        &self,
+        _transcript: &str,
+        _history: &[Exchange],
+        cancel: &CancelToken,
+        _request_id: &str,
+    ) -> Result<String, Event> {
         cancel.wait(LLM_DELAY)?;
         Ok("Your next lecture starts at nine, so you have time to review your notes. \
             Check the course page for the room number, then give yourself a few minutes to walk there. \

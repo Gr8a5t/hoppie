@@ -4,7 +4,7 @@ mod groq;
 
 use crate::voice::{CancelToken, Event};
 
-pub(crate) use groq::{GroqSetupError, GroqStt};
+pub(crate) use groq::GroqStt;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SttFailure {

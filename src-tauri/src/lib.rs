@@ -146,6 +146,9 @@ pub fn run() {
                 tracing::error!(%error, "CLI trigger unavailable");
                 drop(control_socket.take());
             }
+            if !ui_mode && config::llm::enabled() {
+                platform::release_unused_heap();
+            }
         }
         RunEvent::ExitRequested { code, api, .. } => {
             if let Some(children) = &supervisor {

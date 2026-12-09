@@ -19,27 +19,35 @@ use crate::{
     config::{
         self,
         fake_voice::{AUTO_CLOSE_DELAY, ERROR_DISPLAY_DURATION, LISTENING_CAP},
-        groq_stt::{self, REQUEST_TIMEOUT},
+        groq_stt, llm,
         microphone::UI_READY_TIMEOUT,
     },
     events::BubbleState,
+    platform,
     providers::{
-        llm::LlmProvider,
-        stt::{GroqSetupError, GroqStt, SttError, SttFailure, SttProvider},
+        http::KeyError,
+        llm::{Exchange, LlmProvider, OpenAiChat},
+        stt::{GroqStt, SttError, SttFailure, SttProvider},
         tts::TtsProvider,
     },
     ui_process::UiSupervisor,
 };
 
 use fakes::{FakeLlm, FakeStt, FakeTts};
-pub(crate) use state::Event;
-use state::{Failure, State, next_state};
+pub(crate) use state::{Event, Failure};
+use state::{State, next_state};
 
 enum Signal {
     Input(Event),
     UiReady,
     Mic(Notice),
-    Transcript(Result<String, SttFailure>),
+    HttpReady,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HttpWaitError {
+    Interrupted(Event),
+    Timeout,
 }
 
 pub(crate) struct CancelToken {
@@ -98,36 +106,54 @@ impl CancelToken {
         }
     }
 
-    pub(crate) fn wait_for_transcript(
+    pub(crate) fn wait_for_http<T: Send + 'static>(
         &self,
-        request: impl Future<Output = Result<String, SttFailure>> + Send + 'static,
-    ) -> Result<String, SttError> {
-        self.wait(Duration::ZERO).map_err(SttError::Interrupted)?;
-        let sender = self.signals.clone();
-        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        timeout: Duration,
+        request: impl Future<Output = T> + Send + 'static,
+    ) -> Result<T, HttpWaitError> {
+        self.wait(Duration::ZERO)
+            .map_err(HttpWaitError::Interrupted)?;
+        let signals = self.signals.clone();
+        let (finished, result) = mpsc::sync_channel(1);
+        let deadline = Instant::now() + timeout;
         let task = tauri::async_runtime::spawn(async move {
-            let _ = sender.send(Signal::Transcript(request.await));
+            if finished.send(request.await).is_ok() {
+                let _ = signals.send(Signal::HttpReady);
+            }
         });
         let error = loop {
             match self.receive_until(deadline) {
-                Ok(Signal::Transcript(result)) => return result.map_err(SttError::Failed),
-                Ok(Signal::Input(event)) => break SttError::Interrupted(event),
+                Ok(Signal::HttpReady) => {
+                    if let Ok(value) = result.try_recv() {
+                        return Ok(value);
+                    }
+                }
+                Ok(Signal::Input(event)) => break HttpWaitError::Interrupted(event),
                 Ok(_) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
-                    break SttError::Interrupted(Event::UiClosed);
+                    break HttpWaitError::Interrupted(Event::UiClosed);
                 }
-                Err(RecvTimeoutError::Timeout) => break SttError::Failed(SttFailure::Timeout),
+                Err(RecvTimeoutError::Timeout) => break HttpWaitError::Timeout,
             }
         };
         task.abort();
         Err(error)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_channel() -> (impl Fn(Event) + Send, Self) {
+        let (events, cancel) = Self::channel();
+        (
+            move |event| events.send(Signal::Input(event)).unwrap(),
+            cancel,
+        )
     }
 }
 
 enum Transcriber {
     Fake,
     Groq(GroqStt),
-    Unavailable(GroqSetupError),
+    Unavailable(Failure),
 }
 
 impl Transcriber {
@@ -136,21 +162,65 @@ impl Transcriber {
             return Self::Fake;
         }
         if !real_mic {
-            return Self::Unavailable(GroqSetupError::MicrophoneRequired);
+            return Self::Unavailable(Failure::RecordingFailed);
         }
         match GroqStt::from_environment() {
             Ok(provider) => Self::Groq(provider),
-            Err(error) => Self::Unavailable(error),
+            Err(error) => Self::Unavailable(error.into()),
         }
     }
 }
 
-impl From<GroqSetupError> for Failure {
-    fn from(error: GroqSetupError) -> Self {
+impl From<KeyError> for Failure {
+    fn from(error: KeyError) -> Self {
         match error {
-            GroqSetupError::MissingKey | GroqSetupError::EnvFileUnreadable => Self::KeyMissing,
-            GroqSetupError::InvalidKey => Self::KeyRejected,
-            GroqSetupError::MicrophoneRequired => Self::RecordingFailed,
+            KeyError::Missing | KeyError::EnvFileUnreadable => Self::KeyMissing,
+            KeyError::Invalid => Self::KeyRejected,
+        }
+    }
+}
+
+enum Responder {
+    Fake,
+    Real(OpenAiChat, Vec<Exchange>),
+    Unavailable(Failure),
+}
+
+impl Responder {
+    fn from_flags() -> Self {
+        if !llm::enabled() {
+            return Self::Fake;
+        }
+        match OpenAiChat::from_environment() {
+            Ok(provider) => Self::Real(provider, Vec::new()),
+            Err(reason) => Self::Unavailable(reason),
+        }
+    }
+
+    fn reply(
+        &mut self,
+        transcript: String,
+        cancel: &CancelToken,
+        request_id: &str,
+    ) -> Result<String, Event> {
+        match self {
+            Self::Fake => {
+                let reply = FakeLlm.reply(&transcript, &[], cancel, request_id)?;
+                tracing::info!(%request_id, text_bytes = reply.len(), "Fake LLM completed");
+                Ok(reply)
+            }
+            Self::Real(provider, history) => {
+                let reply = provider.reply(&transcript, history, cancel, request_id)?;
+                if history.len() == llm::HISTORY_TURNS {
+                    history.remove(0);
+                }
+                history.push(Exchange {
+                    user: transcript,
+                    assistant: reply.clone(),
+                });
+                Ok(reply)
+            }
+            Self::Unavailable(reason) => Err(Event::Failed(*reason)),
         }
     }
 }
@@ -178,12 +248,16 @@ impl VoicePipeline {
     pub fn new() -> io::Result<Self> {
         let real_mic = config::microphone::enabled();
         let transcriber = Transcriber::from_flags(real_mic);
+        let mut responder = Responder::from_flags();
         let (turns, incoming) = mpsc::channel::<Option<Turn>>();
         let worker = thread::Builder::new()
             .name("voice-pipeline".into())
             .spawn(move || {
                 while let Ok(Some(turn)) = incoming.recv() {
-                    turn.run(real_mic, &transcriber);
+                    turn.run(real_mic, &transcriber, &mut responder);
+                    if matches!(responder, Responder::Real(..)) {
+                        platform::release_unused_heap();
+                    }
                 }
             })?;
         Ok(Self {
@@ -253,7 +327,7 @@ struct Turn {
 }
 
 impl Turn {
-    fn run(self, real_mic: bool, transcriber: &Transcriber) {
+    fn run(self, real_mic: bool, transcriber: &Transcriber, responder: &mut Responder) {
         let mut state = State::Closed;
         let mut since = Instant::now();
         let mut event = Event::Summon;
@@ -278,13 +352,15 @@ impl Turn {
             state = next;
             since = Instant::now();
             let result = match state {
-                State::Listening => match transcriber {
-                    Transcriber::Unavailable(reason) => Err(Event::Failed((*reason).into())),
+                State::Listening => match (transcriber, &*responder) {
+                    (Transcriber::Unavailable(reason), _) | (_, Responder::Unavailable(reason)) => {
+                        Err(Event::Failed(*reason))
+                    }
                     _ if real_mic => self.listen(&mut audio),
                     _ => self.cancel.wait(LISTENING_CAP),
                 },
                 State::Thinking => self
-                    .think(transcriber, audio.take().unwrap_or_default())
+                    .think(transcriber, responder, audio.take().unwrap_or_default())
                     .map(|text| reply = text),
                 State::Speaking => FakeTts.speak(&reply, &self.cancel),
                 State::Idle => self.cancel.wait(AUTO_CLOSE_DELAY),
@@ -298,12 +374,17 @@ impl Turn {
         }
     }
 
-    fn think(&self, transcriber: &Transcriber, pcm: Vec<u8>) -> Result<String, Event> {
+    fn think(
+        &self,
+        transcriber: &Transcriber,
+        responder: &mut Responder,
+        pcm: Vec<u8>,
+    ) -> Result<String, Event> {
         let request_id = &self.request_id;
         let (provider, stt): (_, &dyn SttProvider) = match transcriber {
             Transcriber::Fake => ("fake", &FakeStt),
             Transcriber::Groq(groq) => ("groq", groq),
-            Transcriber::Unavailable(reason) => return Err(Event::Failed((*reason).into())),
+            Transcriber::Unavailable(reason) => return Err(Event::Failed(*reason)),
         };
         let started = Instant::now();
         let audio_bytes = pcm.len();
@@ -325,9 +406,7 @@ impl Turn {
         {
             tracing::warn!(%request_id, kind = ?error.kind(), "Transcript preview needs a terminal");
         }
-        let reply = FakeLlm.reply(&transcript, &self.cancel)?;
-        tracing::info!(%request_id, text_bytes = reply.len(), "Fake LLM completed");
-        Ok(reply)
+        responder.reply(transcript, &self.cancel, request_id)
     }
 
     fn log_transition(&self, from: State, to: State, event: Event, duration: Duration) {
@@ -361,14 +440,8 @@ mod tests {
         ] {
             assert_eq!(Failure::from(failure), category);
         }
-        assert_eq!(
-            Failure::from(GroqSetupError::MissingKey),
-            Failure::KeyMissing
-        );
-        assert_eq!(
-            Failure::from(GroqSetupError::InvalidKey),
-            Failure::KeyRejected
-        );
+        assert_eq!(Failure::from(KeyError::Missing), Failure::KeyMissing);
+        assert_eq!(Failure::from(KeyError::Invalid), Failure::KeyRejected);
     }
 
     #[test]
@@ -404,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_a_turn_aborts_its_pending_transcription() {
+    fn cancelling_a_turn_aborts_its_pending_request() {
         struct NotifyOnDrop(Sender<()>);
         impl Drop for NotifyOnDrop {
             fn drop(&mut self) {
@@ -416,17 +489,17 @@ mod tests {
         let (started, running) = mpsc::channel();
         let (dropped, finished) = mpsc::channel();
         let worker = thread::spawn(move || {
-            cancel.wait_for_transcript(async move {
+            cancel.wait_for_http(Duration::from_secs(30), async move {
                 let _guard = NotifyOnDrop(dropped);
                 started.send(()).unwrap();
-                std::future::pending().await
+                std::future::pending::<()>().await
             })
         });
         running.recv_timeout(Duration::from_secs(2)).unwrap();
         events.send(Signal::Input(Event::UiClosed)).unwrap();
         assert_eq!(
             worker.join().unwrap(),
-            Err(SttError::Interrupted(Event::UiClosed))
+            Err(HttpWaitError::Interrupted(Event::UiClosed))
         );
         finished.recv_timeout(Duration::from_secs(2)).unwrap();
     }

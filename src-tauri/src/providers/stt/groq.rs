@@ -1,103 +1,31 @@
-use std::{env, fs, io};
-
 use reqwest::{
     Client, Error,
     header::{AUTHORIZATION, HeaderValue},
     multipart::{Form, Part},
-    redirect::Policy,
 };
 use serde::Deserialize;
 
 use crate::{
     audio::wav,
     config::groq_stt::{API_KEY_ENV, CONNECT_TIMEOUT, ENDPOINT, MODEL, REQUEST_TIMEOUT},
-    voice::CancelToken,
+    providers::http::{self, KeyError},
+    voice::{CancelToken, HttpWaitError},
 };
 
 use super::{SttError, SttFailure, SttProvider};
 
 const RESPONSE_LIMIT: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GroqSetupError {
-    MicrophoneRequired,
-    MissingKey,
-    InvalidKey,
-    EnvFileUnreadable,
-}
-
 pub(crate) struct GroqStt {
     authorization: HeaderValue,
 }
 
 impl GroqStt {
-    pub(crate) fn from_environment() -> Result<Self, GroqSetupError> {
-        let authorization = match env::var(API_KEY_ENV) {
-            Ok(key) => bearer_header(&key),
-            Err(env::VarError::NotUnicode(_)) => Err(GroqSetupError::InvalidKey),
-            Err(env::VarError::NotPresent) => {
-                let cwd = env::current_dir().map_err(|_| GroqSetupError::EnvFileUnreadable)?;
-                // Tauri dev launches the daemon from src-tauri.
-                let project = if cwd.ends_with("src-tauri") {
-                    cwd.parent().unwrap_or(&cwd)
-                } else {
-                    &cwd
-                };
-                let contents = fs::read_to_string(project.join(".env")).map_err(|error| {
-                    if error.kind() == io::ErrorKind::NotFound {
-                        GroqSetupError::MissingKey
-                    } else {
-                        GroqSetupError::EnvFileUnreadable
-                    }
-                })?;
-                bearer_header(dotenv_key(&contents)?)
-            }
-        }?;
-        Ok(Self { authorization })
+    pub(crate) fn from_environment() -> Result<Self, KeyError> {
+        Ok(Self {
+            authorization: http::authorization(API_KEY_ENV)?,
+        })
     }
-}
-
-fn dotenv_key(contents: &str) -> Result<&str, GroqSetupError> {
-    for line in contents.lines() {
-        let line = line.trim_start();
-        let line = line.strip_prefix("export ").unwrap_or(line);
-        let Some((name, value)) = line.split_once('=') else {
-            continue;
-        };
-        if name.trim() != API_KEY_ENV {
-            continue;
-        }
-        let value = value.trim_start();
-        if let Some(quote @ ('\'' | '"')) = value.chars().next() {
-            let (key, rest) = value[1..]
-                .split_once(quote)
-                .ok_or(GroqSetupError::InvalidKey)?;
-            let rest = rest.trim_start();
-            if !rest.is_empty() && !rest.starts_with('#') {
-                return Err(GroqSetupError::InvalidKey);
-            }
-            return Ok(key);
-        }
-        return Ok(value.split('#').next().unwrap_or_default().trim_end());
-    }
-    Err(GroqSetupError::MissingKey)
-}
-
-fn bearer_header(key: &str) -> Result<HeaderValue, GroqSetupError> {
-    let key = key.trim();
-    if key.is_empty() {
-        return Err(GroqSetupError::MissingKey);
-    }
-    if !key
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/=".contains(&byte))
-    {
-        return Err(GroqSetupError::InvalidKey);
-    }
-    let mut header =
-        HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| GroqSetupError::InvalidKey)?;
-    header.set_sensitive(true);
-    Ok(header)
 }
 
 impl SttProvider for GroqStt {
@@ -109,21 +37,20 @@ impl SttProvider for GroqStt {
         drop(pcm);
         let authorization = self.authorization.clone();
 
-        cancel.wait_for_transcript(async move {
-            let client = client_builder()
-                .https_only(true)
-                .build()
-                .map_err(|_| SttFailure::ClientSetup)?;
-            request_transcript(&client, ENDPOINT, authorization, wav).await
-        })
+        let response = cancel
+            .wait_for_http(REQUEST_TIMEOUT, async move {
+                let client = http::client_builder(CONNECT_TIMEOUT, REQUEST_TIMEOUT)
+                    .https_only(true)
+                    .build()
+                    .map_err(|_| SttFailure::ClientSetup)?;
+                request_transcript(&client, ENDPOINT, authorization, wav).await
+            })
+            .map_err(|error| match error {
+                HttpWaitError::Interrupted(event) => SttError::Interrupted(event),
+                HttpWaitError::Timeout => SttError::Failed(SttFailure::Timeout),
+            })?;
+        response.map_err(SttError::Failed)
     }
-}
-
-fn client_builder() -> reqwest::ClientBuilder {
-    Client::builder()
-        .redirect(Policy::none())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
 }
 
 async fn request_transcript(
@@ -186,33 +113,6 @@ fn response_text(bytes: &[u8]) -> Result<String, SttFailure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_only_the_groq_key_from_a_dotenv_entry() {
-        let key =
-            dotenv_key("# comment\nOTHER=ignored\nexport GROQ_API_KEY = 'test_key' # comment\n")
-                .unwrap();
-        let header = bearer_header(key).unwrap();
-        assert_eq!(header, "Bearer test_key");
-        assert!(header.is_sensitive());
-    }
-
-    #[test]
-    fn rejects_missing_or_invalid_credentials() {
-        assert_eq!(
-            dotenv_key("# GROQ_API_KEY=unused"),
-            Err(GroqSetupError::MissingKey)
-        );
-        assert_eq!(
-            dotenv_key("GROQ_API_KEY='unclosed"),
-            Err(GroqSetupError::InvalidKey)
-        );
-        assert_eq!(bearer_header(""), Err(GroqSetupError::MissingKey));
-        assert_eq!(
-            bearer_header("test\r\nX-Injected: true"),
-            Err(GroqSetupError::InvalidKey)
-        );
-    }
 
     #[test]
     fn accepts_only_a_nonempty_transcript() {
