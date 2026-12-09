@@ -1,6 +1,8 @@
 mod microphone;
+mod playback;
 
 pub(crate) use microphone::{RecorderOutput, recorder_commands, spawn_recorder};
+pub(crate) use playback::{Playback, PlaybackEvent, PlayerCommand, player_commands};
 
 use std::{
     env,

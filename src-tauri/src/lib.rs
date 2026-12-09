@@ -146,7 +146,7 @@ pub fn run() {
                 tracing::error!(%error, "CLI trigger unavailable");
                 drop(control_socket.take());
             }
-            if !ui_mode && config::llm::enabled() {
+            if !ui_mode && (config::llm::enabled() || config::groq_tts::enabled()) {
                 platform::release_unused_heap();
             }
         }

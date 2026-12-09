@@ -5,7 +5,6 @@ use crate::{
     providers::{
         llm::{Exchange, LlmProvider},
         stt::{SttError, SttProvider},
-        tts::TtsProvider,
     },
 };
 
@@ -39,8 +38,8 @@ impl LlmProvider for FakeLlm {
 
 pub(super) struct FakeTts;
 
-impl TtsProvider for FakeTts {
-    fn speak(&self, reply: &str, cancel: &CancelToken) -> Result<(), Event> {
+impl FakeTts {
+    pub(super) fn speak(&self, reply: &str, cancel: &CancelToken) -> Result<(), Event> {
         let words = reply.split_whitespace().count() as u64;
         cancel.wait(Duration::from_millis(TTS_MS_PER_WORD.saturating_mul(words)))
     }

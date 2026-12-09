@@ -32,9 +32,9 @@ pub(crate) enum Capture {
     TryNext,
 }
 
-struct RecorderChild(Child);
+pub(crate) struct AudioChild(pub(crate) Child);
 
-impl RecorderChild {
+impl AudioChild {
     fn wait_until(&mut self, deadline: Instant) -> io::Result<Option<ExitStatus>> {
         loop {
             if let Some(status) = self.0.try_wait()? {
@@ -52,18 +52,18 @@ impl RecorderChild {
         // Wait even if the signal failed. The child may already be exiting.
         let _ = kill(&mut self.0);
         self.wait_until(Instant::now() + RECORDER_STOP_TIMEOUT)?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "recorder did not exit"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "audio child did not exit"))
     }
 }
 
-impl Drop for RecorderChild {
+impl Drop for AudioChild {
     fn drop(&mut self) {
         let _ = self.stop(Child::kill);
     }
 }
 
 pub(crate) struct Recorder {
-    child: RecorderChild,
+    child: AudioChild,
     reader: JoinHandle<Reading>,
     stop_reader: PipeWriter,
     pub started: Instant,
@@ -75,7 +75,7 @@ impl Recorder {
         notify: impl Fn(Notice) + Send + 'static,
     ) -> io::Result<Self> {
         let started = Instant::now();
-        let mut child = RecorderChild(platform::spawn_recorder(command)?);
+        let mut child = AudioChild(platform::spawn_recorder(command)?);
         let stdout = child
             .0
             .stdout
@@ -197,7 +197,7 @@ mod tests {
     fn dropping_the_guard_reaps_an_injected_child() {
         let child = platform::spawn_recorder(&mut shell("exec sleep 30")).unwrap();
         let pid = child.id();
-        drop(RecorderChild(child));
+        drop(AudioChild(child));
         assert!(!Path::new(&format!("/proc/{pid}")).exists());
     }
 

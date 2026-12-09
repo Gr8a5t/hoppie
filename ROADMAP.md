@@ -62,7 +62,8 @@ Goal: you talk, Hoppie answers.
   - Passed 51 Rust tests and the bundle scan. A release XWayland run with saturated PCM emitted `error` for 2,000 ms and exited with code 0. Release idle PSS was 44.87 MB, 7.08 MB above the target.
 - [~] **2.4 LLM provider.** Opt-in OpenAI-compatible streaming with six recent turns in memory and cancellable requests. [Decision](docs/decisions/llm-provider.md)
   - Passed 57 Rust tests. Live sessions stopped before the LLM request, and release startup measured 40.89 MB PSS against the 37.79 MB target.
-- [ ] **2.5 Groq TTS provider, sentence splitting and playback.**
+- [x] **2.5 Groq TTS provider, sentence splitting and playback.** Opt-in streamed sentences, bounded synthesis, and cancellable audio playback. [Decision](docs/decisions/tts-playback.md)
+  - The owner verified live Groq playback with a canned reply. Two runs played all three chunks through PipeWire. The full microphone-to-speaker turn and live cancellation remain unverified.
 - [ ] **2.6 Streaming and latency tuning.**
 - [ ] **2.7 Offline handling.**
 - [ ] **2.8 RAM, CPU, and data check.** Measure audio download data usage.

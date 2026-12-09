@@ -1,5 +1,7 @@
 mod fakes;
 mod microphone;
+mod sentences;
+mod speech;
 mod state;
 
 use std::{
@@ -19,7 +21,7 @@ use crate::{
     config::{
         self,
         fake_voice::{AUTO_CLOSE_DELAY, ERROR_DISPLAY_DURATION, LISTENING_CAP},
-        groq_stt, llm,
+        groq_stt, groq_tts, llm,
         microphone::UI_READY_TIMEOUT,
     },
     events::BubbleState,
@@ -28,7 +30,7 @@ use crate::{
         http::KeyError,
         llm::{Exchange, LlmProvider, OpenAiChat},
         stt::{GroqStt, SttError, SttFailure, SttProvider},
-        tts::TtsProvider,
+        tts::GroqTts,
     },
     ui_process::UiSupervisor,
 };
@@ -42,6 +44,7 @@ enum Signal {
     UiReady,
     Mic(Notice),
     HttpReady,
+    Speech(speech::Update),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -211,16 +214,63 @@ impl Responder {
             }
             Self::Real(provider, history) => {
                 let reply = provider.reply(&transcript, history, cancel, request_id)?;
-                if history.len() == llm::HISTORY_TURNS {
-                    history.remove(0);
-                }
-                history.push(Exchange {
-                    user: transcript,
-                    assistant: reply.clone(),
-                });
+                self.remember(transcript, reply.clone());
                 Ok(reply)
             }
             Self::Unavailable(reason) => Err(Event::Failed(*reason)),
+        }
+    }
+
+    fn remember(&mut self, user: String, assistant: String) {
+        if let Self::Real(_, history) = self {
+            if history.len() == llm::HISTORY_TURNS {
+                history.remove(0);
+            }
+            history.push(Exchange { user, assistant });
+        }
+    }
+
+    fn stream(
+        &mut self,
+        transcript: &str,
+        cancel: &CancelToken,
+        request_id: &str,
+    ) -> Result<Option<speech::RequestTask>, Event> {
+        let signals = cancel.signals.clone();
+        if let Self::Real(provider, history) = self {
+            let text_signals = signals.clone();
+            let request =
+                provider.streamed_reply(transcript, history, request_id, move |text| {
+                    let _ = text_signals.send(Signal::Speech(speech::Update::Text(text.into())));
+                })?;
+            let task = tauri::async_runtime::spawn(async move {
+                let reply = request.await;
+                let _ = signals.send(Signal::Speech(speech::Update::Reply(reply)));
+            });
+            Ok(Some(speech::RequestTask(task)))
+        } else {
+            let reply = self.reply(transcript.into(), cancel, request_id)?;
+            let _ = signals.send(Signal::Speech(speech::Update::Text(reply.clone())));
+            let _ = signals.send(Signal::Speech(speech::Update::Reply(Ok(reply))));
+            Ok(None)
+        }
+    }
+}
+
+enum Speaker {
+    Fake,
+    Real(GroqTts),
+    Unavailable(Failure),
+}
+
+impl Speaker {
+    fn from_flags() -> Self {
+        if !groq_tts::enabled() {
+            return Self::Fake;
+        }
+        match GroqTts::from_environment() {
+            Ok(provider) => Self::Real(provider),
+            Err(reason) => Self::Unavailable(reason),
         }
     }
 }
@@ -249,13 +299,16 @@ impl VoicePipeline {
         let real_mic = config::microphone::enabled();
         let transcriber = Transcriber::from_flags(real_mic);
         let mut responder = Responder::from_flags();
+        let speaker = Speaker::from_flags();
         let (turns, incoming) = mpsc::channel::<Option<Turn>>();
         let worker = thread::Builder::new()
             .name("voice-pipeline".into())
             .spawn(move || {
                 while let Ok(Some(turn)) = incoming.recv() {
-                    turn.run(real_mic, &transcriber, &mut responder);
-                    if matches!(responder, Responder::Real(..)) {
+                    turn.run(real_mic, &transcriber, &mut responder, &speaker);
+                    if matches!(responder, Responder::Real(..))
+                        || matches!(speaker, Speaker::Real(_))
+                    {
                         platform::release_unused_heap();
                     }
                 }
@@ -327,7 +380,13 @@ struct Turn {
 }
 
 impl Turn {
-    fn run(self, real_mic: bool, transcriber: &Transcriber, responder: &mut Responder) {
+    fn run(
+        self,
+        real_mic: bool,
+        transcriber: &Transcriber,
+        responder: &mut Responder,
+        speaker: &Speaker,
+    ) {
         let mut state = State::Closed;
         let mut since = Instant::now();
         let mut event = Event::Summon;
@@ -338,9 +397,7 @@ impl Turn {
             let next = next_state(state, event);
             let close =
                 next == State::Closed && !matches!(event, Event::UiClosed | Event::MoveRequested);
-            let active = self.supervisor.upgrade().is_some_and(|supervisor| {
-                supervisor.voice_display(&self.request_id, next.bubble(), close)
-            });
+            let active = self.display(next, close);
             if !active && next != State::Closed {
                 if state != State::Closed {
                     self.log_transition(state, State::Closed, Event::UiClosed, since.elapsed());
@@ -352,16 +409,44 @@ impl Turn {
             state = next;
             since = Instant::now();
             let result = match state {
-                State::Listening => match (transcriber, &*responder) {
-                    (Transcriber::Unavailable(reason), _) | (_, Responder::Unavailable(reason)) => {
-                        Err(Event::Failed(*reason))
-                    }
+                State::Listening => match (transcriber, &*responder, speaker) {
+                    (Transcriber::Unavailable(reason), _, _)
+                    | (_, Responder::Unavailable(reason), _)
+                    | (_, _, Speaker::Unavailable(reason)) => Err(Event::Failed(*reason)),
                     _ if real_mic => self.listen(&mut audio),
                     _ => self.cancel.wait(LISTENING_CAP),
                 },
                 State::Thinking => self
-                    .think(transcriber, responder, audio.take().unwrap_or_default())
-                    .map(|text| reply = text),
+                    .transcribe(transcriber, audio.take().unwrap_or_default())
+                    .and_then(|transcript| match speaker {
+                        Speaker::Fake => responder
+                            .reply(transcript, &self.cancel, &self.request_id)
+                            .map(|text| reply = text),
+                        Speaker::Unavailable(reason) => Err(Event::Failed(*reason)),
+                        Speaker::Real(provider) => {
+                            let source =
+                                responder.stream(&transcript, &self.cancel, &self.request_id)?;
+                            let speech =
+                                speech::Speech::new(provider, &self.request_id, since, source)?;
+                            let answer = speech.run(&self.cancel, || {
+                                let next = next_state(state, Event::StageComplete);
+                                if !self.display(next, false) {
+                                    return Err(Event::UiClosed);
+                                }
+                                self.log_transition(
+                                    state,
+                                    next,
+                                    Event::StageComplete,
+                                    since.elapsed(),
+                                );
+                                state = next;
+                                since = Instant::now();
+                                Ok(())
+                            })?;
+                            responder.remember(transcript, answer);
+                            Ok(())
+                        }
+                    }),
                 State::Speaking => FakeTts.speak(&reply, &self.cancel),
                 State::Idle => self.cancel.wait(AUTO_CLOSE_DELAY),
                 State::Error => match self.cancel.wait_for_ui() {
@@ -370,16 +455,19 @@ impl Turn {
                 },
                 State::Closed => break,
             };
-            event = result.err().unwrap_or(Event::StageComplete);
+            event = result.err().unwrap_or_else(|| {
+                if matches!(speaker, Speaker::Real(_))
+                    && matches!(state, State::Thinking | State::Speaking)
+                {
+                    Event::PlaybackFinished
+                } else {
+                    Event::StageComplete
+                }
+            });
         }
     }
 
-    fn think(
-        &self,
-        transcriber: &Transcriber,
-        responder: &mut Responder,
-        pcm: Vec<u8>,
-    ) -> Result<String, Event> {
+    fn transcribe(&self, transcriber: &Transcriber, pcm: Vec<u8>) -> Result<String, Event> {
         let request_id = &self.request_id;
         let (provider, stt): (_, &dyn SttProvider) = match transcriber {
             Transcriber::Fake => ("fake", &FakeStt),
@@ -406,7 +494,13 @@ impl Turn {
         {
             tracing::warn!(%request_id, kind = ?error.kind(), "Transcript preview needs a terminal");
         }
-        responder.reply(transcript, &self.cancel, request_id)
+        Ok(transcript)
+    }
+
+    fn display(&self, state: State, close: bool) -> bool {
+        self.supervisor.upgrade().is_some_and(|supervisor| {
+            supervisor.voice_display(&self.request_id, state.bubble(), close)
+        })
     }
 
     fn log_transition(&self, from: State, to: State, event: Event, duration: Duration) {

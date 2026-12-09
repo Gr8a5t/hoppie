@@ -1,4 +1,5 @@
 use std::{
+    future::Future,
     net::IpAddr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -63,6 +64,60 @@ struct Metrics {
     first_token_ms: Option<u128>,
     response_bytes: usize,
     usage: Usage,
+}
+
+struct RequestLog {
+    request_id: String,
+    provider: String,
+    model: &'static str,
+    request_bytes: usize,
+    started: Instant,
+    metrics: Arc<Mutex<Metrics>>,
+    status: &'static str,
+    reply_bytes: usize,
+}
+
+impl RequestLog {
+    fn start(chat: &OpenAiChat, request_id: &str, request_bytes: usize, started: Instant) -> Self {
+        let provider = chat.provider_name();
+        let model = chat.model;
+        tracing::info!(%request_id, provider, model, request_bytes, "LLM request started");
+        Self {
+            request_id: request_id.into(),
+            provider: provider.into(),
+            model,
+            request_bytes,
+            started,
+            metrics: Arc::new(Mutex::new(Metrics::default())),
+            status: "cancelled",
+            reply_bytes: 0,
+        }
+    }
+
+    fn outcome(&mut self, result: &Result<String, Event>) {
+        self.status = match result {
+            Ok(_) => "ok",
+            Err(Event::Failed(_)) => "error",
+            Err(_) => "cancelled",
+        };
+        self.reply_bytes = result.as_ref().map_or(0, String::len);
+    }
+}
+
+impl Drop for RequestLog {
+    fn drop(&mut self) {
+        let Metrics {
+            http_status,
+            first_token_ms,
+            response_bytes,
+            usage,
+        } = *self.metrics.lock().unwrap();
+        tracing::info!(request_id = %self.request_id, provider = self.provider, model = self.model,
+            status = self.status, ?http_status, ?first_token_ms, total_ms = self.started.elapsed().as_millis(),
+            prompt_tokens = ?usage.prompt_tokens, completion_tokens = ?usage.completion_tokens,
+            total_tokens = ?usage.total_tokens, request_bytes = self.request_bytes, response_bytes,
+            reply_bytes = self.reply_bytes, "LLM request finished");
+    }
 }
 
 impl OpenAiChat {
@@ -161,7 +216,7 @@ impl OpenAiChat {
         let chat = self.clone();
         cancel
             .wait_for_http(self.timeout, async move {
-                chat.stream(body, &metrics, started).await
+                chat.stream(body, &metrics, started, |_| ()).await
             })
             .map_err(|error| match error {
                 HttpWaitError::Interrupted(event) => event,
@@ -170,11 +225,33 @@ impl OpenAiChat {
             .map_err(Event::Failed)
     }
 
+    pub(crate) fn streamed_reply(
+        &self,
+        transcript: &str,
+        history: &[Exchange],
+        request_id: &str,
+        on_text: impl FnMut(&str) + Send + 'static,
+    ) -> Result<impl Future<Output = Result<String, Event>> + Send + 'static, Event> {
+        let started = Instant::now();
+        let body = self.request_body(transcript, history)?;
+        let mut log = RequestLog::start(self, request_id, body.len(), started);
+        let chat = self.clone();
+        Ok(async move {
+            let result = chat
+                .stream(body, &log.metrics, started, on_text)
+                .await
+                .map_err(Event::Failed);
+            log.outcome(&result);
+            result
+        })
+    }
+
     async fn stream(
         &self,
         body: Vec<u8>,
         metrics: &Mutex<Metrics>,
         started: Instant,
+        mut on_text: impl FnMut(&str) + Send,
     ) -> Result<String, Failure> {
         let client = http::client_builder(CONNECT_TIMEOUT, self.timeout)
             .https_only(self.endpoint.scheme() == "https")
@@ -201,6 +278,7 @@ impl OpenAiChat {
         }
 
         let mut decoder = ReplyStream::default();
+        let mut emitted = 0;
         while let Some(chunk) = response
             .chunk()
             .await
@@ -217,6 +295,12 @@ impl OpenAiChat {
                 progress.usage = usage;
             }
             decoded?;
+            drop(progress);
+            let answer = decoder.answer();
+            if let Some(delta) = answer.get(emitted..).filter(|text| !text.is_empty()) {
+                on_text(delta);
+                emitted = answer.len();
+            }
             if decoder.done {
                 break;
             }
@@ -235,28 +319,9 @@ impl LlmProvider for OpenAiChat {
     ) -> Result<String, Event> {
         let started = Instant::now();
         let body = self.request_body(transcript, history)?;
-        let request_bytes = body.len();
-        let provider = self.provider_name();
-        let model = self.model;
-        tracing::info!(%request_id, provider, model, request_bytes, "LLM request started");
-        let metrics = Arc::new(Mutex::new(Metrics::default()));
-        let result = self.complete(body, cancel, Arc::clone(&metrics), started);
-        let Metrics {
-            http_status,
-            first_token_ms,
-            response_bytes,
-            usage,
-        } = *metrics.lock().unwrap();
-        let status = match result {
-            Ok(_) => "ok",
-            Err(Event::Failed(_)) => "error",
-            Err(_) => "cancelled",
-        };
-        tracing::info!(%request_id, provider, model, status, ?http_status,
-            ?first_token_ms, total_ms = started.elapsed().as_millis(),
-            prompt_tokens = ?usage.prompt_tokens, completion_tokens = ?usage.completion_tokens,
-            total_tokens = ?usage.total_tokens, request_bytes, response_bytes,
-            reply_bytes = result.as_ref().map_or(0, String::len), "LLM request finished");
+        let mut log = RequestLog::start(self, request_id, body.len(), started);
+        let result = self.complete(body, cancel, Arc::clone(&log.metrics), started);
+        log.outcome(&result);
         result
     }
 }

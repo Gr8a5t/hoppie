@@ -65,12 +65,16 @@ pub(crate) fn recorder_commands() -> [(&'static str, Command); 3] {
 }
 
 pub(crate) fn spawn_recorder(command: &mut Command) -> io::Result<Child> {
-    let daemon = process::id();
-    child_environment(command);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    spawn_audio_child(command)
+}
+
+pub(super) fn spawn_audio_child(command: &mut Command) -> io::Result<Child> {
+    let daemon = process::id();
+    child_environment(command);
     // SAFETY: The child hook only invokes system calls and constructs OS errors.
     // Checking the parent after arming the signal covers death between fork and prctl.
     unsafe {
@@ -106,16 +110,25 @@ impl RecorderOutput {
 }
 
 #[repr(C)]
-struct PollFd {
-    fd: c_int,
-    events: c_short,
-    revents: c_short,
+pub(super) struct PollFd {
+    pub(super) fd: c_int,
+    pub(super) events: c_short,
+    pub(super) revents: c_short,
 }
 
-const POLLIN: c_short = 0x0001;
+pub(super) const POLLIN: c_short = 0x0001;
+pub(super) const POLLOUT: c_short = 0x0004;
 
 unsafe extern "C" {
     fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
+}
+
+pub(super) fn poll_fds(fds: &mut [PollFd], timeout_ms: c_int) -> io::Result<()> {
+    // SAFETY: The array is writable and poll only inspects the supplied descriptors.
+    if unsafe { poll(fds.as_mut_ptr(), fds.len() as c_ulong, timeout_ms) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 impl Read for RecorderOutput {
@@ -132,10 +145,7 @@ impl Read for RecorderOutput {
                 revents: 0,
             },
         ];
-        // SAFETY: The array is writable and both owned file descriptors stay open during poll.
-        if unsafe { poll(fds.as_mut_ptr(), fds.len() as c_ulong, -1) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        poll_fds(&mut fds, -1)?;
         if fds[0].revents != 0 {
             return Ok(0);
         }

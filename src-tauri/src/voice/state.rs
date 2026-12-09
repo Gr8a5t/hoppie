@@ -11,12 +11,15 @@ pub(crate) enum Failure {
     RecordingFailed,
     TranscriptionFailed,
     LlmFailed,
+    TtsUnavailable,
+    TtsTermsNotAccepted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Summon,
     StageComplete,
+    PlaybackFinished,
     UiClosed,
     MoveRequested,
     Failed(Failure),
@@ -55,6 +58,8 @@ pub(super) fn next_state(state: State, event: Event) -> State {
         (Listening, Summon | StageComplete) => Thinking,
         (Thinking, StageComplete) => Speaking,
         (Speaking, StageComplete) => Idle,
+        (Thinking | Speaking, PlaybackFinished) => Idle,
+        (state, PlaybackFinished) => state,
         (Thinking | Speaking, Summon) | (Idle | Error, Summon | StageComplete) => Closed,
         (Closed, StageComplete) => Closed,
     }

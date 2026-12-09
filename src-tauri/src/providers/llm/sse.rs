@@ -48,6 +48,10 @@ pub(super) struct ReplyStream {
 }
 
 impl ReplyStream {
+    pub(super) fn answer(&self) -> Cow<'_, str> {
+        answer_text(&self.content)
+    }
+
     pub(super) fn push(&mut self, bytes: &[u8], started: Instant) -> Result<(), Failure> {
         for &byte in bytes {
             if self.skip_lf {

@@ -94,6 +94,27 @@ pub(crate) mod llm {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod groq_tts {
+    use std::time::Duration;
+
+    pub const ENDPOINT: &str = "https://api.groq.com/openai/v1/audio/speech";
+    pub const MODEL: &str = "canopylabs/orpheus-v1-english";
+    pub const VOICE: &str = "hannah";
+    pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+    pub const CHUNK_CHARS: usize = 200;
+    pub const FIRST_CHUNK_MIN_CHARS: usize = 60;
+    pub const REPLY_CHARS: usize = 600;
+    pub const MAX_IN_FLIGHT: usize = 2;
+    pub const PLAYER_LATENCY_MS: u64 = 50;
+    pub const PLAYER_STALL_TIMEOUT: Duration = Duration::from_secs(5);
+
+    pub fn enabled() -> bool {
+        std::env::var_os("HOPPIE_REAL_TTS").is_some_and(|value| value == "1")
+    }
+}
+
 pub struct FeatureFlags {
     pub wake_word: bool,
     pub vision: bool,

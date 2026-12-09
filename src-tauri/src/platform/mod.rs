@@ -4,8 +4,9 @@ mod linux;
 pub(crate) use linux::display_transcript;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{
-    ControlSocket, RecorderOutput, RuntimeSocket, connect_ui_socket, lock_daemon,
-    recorder_commands, send_control_command, spawn_recorder, ui_socket_path,
+    ControlSocket, Playback, PlaybackEvent, PlayerCommand, RecorderOutput, RuntimeSocket,
+    connect_ui_socket, lock_daemon, player_commands, recorder_commands, send_control_command,
+    spawn_recorder, ui_socket_path,
 };
 
 use std::{env, io, path::PathBuf, process::Command};
