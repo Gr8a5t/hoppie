@@ -69,7 +69,7 @@ Every tool declares a **risk level**:
 3. **Tools are self-contained modules.** Each tool defines: name, description, input schema, risk level, handler. A registry loads them. Adding a feature means adding one file.
 4. **The agent is the loop; the LLM is the brain.** `providers/llm/` only talks to the model API. `agent/` runs the loop: send request and tools to the LLM, run the requested tool, feed the result back, repeat until done. Keep v1 of `agent/` tiny (about 100 lines).
 5. **Safety is a gate, not a habit.** See section 5.
-6. **The Rust core owns the pipeline. The UI is a thin view.** The bubble only displays state (idle, listening, thinking, speaking) received as events.
+6. **The Rust core owns the pipeline. The UI is a thin view.** The bubble displays state (idle, listening, thinking, speaking, error) received as events.
 7. **OS-specific code lives behind `platform/`.** Linux now, Windows later. Nothing outside `platform/` should know which OS it is on.
 8. **Feature flags in `config.rs`.** Unfinished features (wake word, vision, MCP) stay switched off.
 9. Never create a webview in the daemon process. The UI runs in a separate short-lived process that exits when dismissed.
@@ -130,7 +130,9 @@ Logging must stay off the hot path so idle RAM and CPU stay near zero.
 
 ### Voice and audio privacy
 
-Keep audio in memory only. Never write audio to disk or log it. When Groq STT is enabled, the daemon sends the recording to Groq for transcription. Voice logs contain only durations, byte counts, timings, and request IDs. The bubble shows `listening` whenever the microphone is open. Only the daemon reads API keys. Keep API keys out of the UI process. [Groq STT](docs/decisions/groq-stt.md)
+Keep audio in memory only. Never write audio to disk or log it. When Groq STT is enabled, the daemon sends the recording to Groq for transcription. Voice logs contain metadata such as durations, byte counts, request IDs, and failure categories. The bubble shows `listening` whenever the microphone is open. Only the daemon reads API keys. UI and recorder processes start with allowlisted environments. Vite uses a dedicated empty environment directory. [Groq STT](docs/decisions/groq-stt.md)
+
+Debug builds can show the Groq transcript directly on the launching terminal (`/dev/tty`) when `HOPPIE_SHOW_TRANSCRIPT=1`. The preview and its flag are compiled out of release builds. Hoppie logs voice failures by category and shows a static error ring for two seconds.
 
 ## 9. Pipeline
 
@@ -156,6 +158,7 @@ Wake word, vision/screenshots, AT-SPI screen reading, MCP, Windows support, Wayl
 - Each brief has: **Do**, **Don't**, **Done when**, **Report back**. Follow it exactly.
 - Do only what the brief says. Do not add features, libraries, or refactors on your own.
 - Done means tested. Run it and report real results, not guesses.
+- Limit each milestone to two live tests. Use unit tests for edge cases, report measured numbers, and keep progress updates and reports short.
 - If you pick a library or change approach, add a short note in `docs/decisions/`.
 - Never hardcode secrets. Never skip the safety gate. Never log private data.
 - Security-sensitive code (key storage, file actions, safety gate) will be reviewed by the planner before the next milestone starts.

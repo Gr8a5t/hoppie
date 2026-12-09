@@ -25,6 +25,7 @@ pub(crate) mod fake_voice {
     pub const LLM_DELAY: Duration = Duration::from_millis(900);
     pub const TTS_MS_PER_WORD: u64 = 250;
     pub const AUTO_CLOSE_DELAY: Duration = Duration::from_millis(3000);
+    pub const ERROR_DISPLAY_DURATION: Duration = Duration::from_secs(2);
 
     pub fn enabled() -> bool {
         std::env::var_os("HOPPIE_FAKE_VOICE").is_some_and(|value| value == "1")
@@ -44,6 +45,12 @@ pub(crate) mod microphone {
     pub const UI_READY_TIMEOUT: Duration = Duration::from_secs(4);
     pub const MIN_RMS: u64 = 256;
     pub const NOISE_MULTIPLIER: u64 = 3;
+    pub const MIN_EARLY_STOP_VOICED_FRAMES: usize = 5;
+    pub const SATURATION_WINDOW: Duration = Duration::from_secs(1);
+    pub const CLIPPED_SAMPLE_LEVEL: u16 = 32_000;
+    pub const SATURATION_PERCENT: usize = 20;
+    pub const RECORDER_FALLBACK_WINDOW: Duration = Duration::from_millis(500);
+    pub const RECORDER_STOP_TIMEOUT: Duration = Duration::from_millis(250);
 
     pub fn enabled() -> bool {
         std::env::var_os("HOPPIE_REAL_MIC").is_some_and(|value| value == "1")

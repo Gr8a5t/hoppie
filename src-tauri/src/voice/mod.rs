@@ -3,6 +3,7 @@ mod microphone;
 mod state;
 
 use std::{
+    cell::Cell,
     future::Future,
     io,
     sync::{
@@ -17,8 +18,9 @@ use crate::{
     audio::capture::Notice,
     config::{
         self,
-        fake_voice::{AUTO_CLOSE_DELAY, LISTENING_CAP},
+        fake_voice::{AUTO_CLOSE_DELAY, ERROR_DISPLAY_DURATION, LISTENING_CAP},
         groq_stt::{self, REQUEST_TIMEOUT},
+        microphone::UI_READY_TIMEOUT,
     },
     events::BubbleState,
     providers::{
@@ -31,7 +33,7 @@ use crate::{
 
 use fakes::{FakeLlm, FakeStt, FakeTts};
 pub(crate) use state::Event;
-use state::{State, next_state};
+use state::{Failure, State, next_state};
 
 enum Signal {
     Input(Event),
@@ -43,17 +45,45 @@ enum Signal {
 pub(crate) struct CancelToken {
     incoming: Receiver<Signal>,
     signals: Sender<Signal>,
+    ui_ready: Cell<bool>,
 }
 
 impl CancelToken {
     fn channel() -> (Sender<Signal>, Self) {
         let (signals, incoming) = mpsc::channel();
-        (signals.clone(), Self { incoming, signals })
+        (
+            signals.clone(),
+            Self {
+                incoming,
+                signals,
+                ui_ready: Cell::new(false),
+            },
+        )
     }
 
     fn receive_until(&self, deadline: Instant) -> Result<Signal, RecvTimeoutError> {
-        self.incoming
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        let received = self
+            .incoming
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        if matches!(received, Ok(Signal::UiReady)) {
+            self.ui_ready.set(true);
+        }
+        received
+    }
+
+    fn wait_for_ui(&self) -> Result<(), Event> {
+        let deadline = Instant::now() + UI_READY_TIMEOUT;
+        while !self.ui_ready.get() {
+            match self.receive_until(deadline) {
+                Ok(Signal::Input(event)) => return Err(event),
+                Ok(_) => (),
+                Err(RecvTimeoutError::Disconnected) => return Err(Event::UiClosed),
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(Event::Failed(Failure::RecordingFailed));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn wait(&self, duration: Duration) -> Result<(), Event> {
@@ -111,6 +141,30 @@ impl Transcriber {
         match GroqStt::from_environment() {
             Ok(provider) => Self::Groq(provider),
             Err(error) => Self::Unavailable(error),
+        }
+    }
+}
+
+impl From<GroqSetupError> for Failure {
+    fn from(error: GroqSetupError) -> Self {
+        match error {
+            GroqSetupError::MissingKey | GroqSetupError::EnvFileUnreadable => Self::KeyMissing,
+            GroqSetupError::InvalidKey => Self::KeyRejected,
+            GroqSetupError::MicrophoneRequired => Self::RecordingFailed,
+        }
+    }
+}
+
+impl From<SttFailure> for Failure {
+    fn from(error: SttFailure) -> Self {
+        match error {
+            SttFailure::Transport | SttFailure::Timeout | SttFailure::HttpStatus(408 | 504) => {
+                Self::NetworkOrTimeout
+            }
+            SttFailure::HttpStatus(429) => Self::RateLimited,
+            SttFailure::HttpStatus(401 | 403) => Self::KeyRejected,
+            SttFailure::NoAudio | SttFailure::EmptyTranscript => Self::NoSpeech,
+            _ => Self::TranscriptionFailed,
         }
     }
 }
@@ -225,10 +279,7 @@ impl Turn {
             since = Instant::now();
             let result = match state {
                 State::Listening => match transcriber {
-                    Transcriber::Unavailable(reason) => {
-                        tracing::warn!(request_id = %self.request_id, ?reason, "Groq STT is unavailable");
-                        Err(Event::TranscriptionFailed)
-                    }
+                    Transcriber::Unavailable(reason) => Err(Event::Failed((*reason).into())),
                     _ if real_mic => self.listen(&mut audio),
                     _ => self.cancel.wait(LISTENING_CAP),
                 },
@@ -237,6 +288,10 @@ impl Turn {
                     .map(|text| reply = text),
                 State::Speaking => FakeTts.speak(&reply, &self.cancel),
                 State::Idle => self.cancel.wait(AUTO_CLOSE_DELAY),
+                State::Error => match self.cancel.wait_for_ui() {
+                    Err(Event::Failed(_)) => Ok(()),
+                    ready => ready.and_then(|()| self.cancel.wait(ERROR_DISPLAY_DURATION)),
+                },
                 State::Closed => break,
             };
             event = result.err().unwrap_or(Event::StageComplete);
@@ -248,7 +303,7 @@ impl Turn {
         let (provider, stt): (_, &dyn SttProvider) = match transcriber {
             Transcriber::Fake => ("fake", &FakeStt),
             Transcriber::Groq(groq) => ("groq", groq),
-            Transcriber::Unavailable(_) => return Err(Event::TranscriptionFailed),
+            Transcriber::Unavailable(reason) => return Err(Event::Failed((*reason).into())),
         };
         let started = Instant::now();
         let audio_bytes = pcm.len();
@@ -259,14 +314,7 @@ impl Turn {
                 tracing::info!(%request_id, provider, ?event, duration_ms = started.elapsed().as_millis(), "STT interrupted");
                 return Err(event);
             }
-            Err(SttError::Failed(SttFailure::NoAudio | SttFailure::EmptyTranscript)) => {
-                tracing::info!(%request_id, provider, duration_ms = started.elapsed().as_millis(), "STT found no speech");
-                return Err(Event::NoSpeech);
-            }
-            Err(SttError::Failed(reason)) => {
-                tracing::warn!(%request_id, provider, ?reason, duration_ms = started.elapsed().as_millis(), "STT failed");
-                return Err(Event::TranscriptionFailed);
-            }
+            Err(SttError::Failed(reason)) => return Err(Event::Failed(reason.into())),
         };
         tracing::info!(%request_id, provider, audio_bytes, text_bytes = transcript.len(),
                        duration_ms = started.elapsed().as_millis(), "STT completed");
@@ -283,15 +331,45 @@ impl Turn {
     }
 
     fn log_transition(&self, from: State, to: State, event: Event, duration: Duration) {
-        tracing::info!(request_id = %self.request_id, from = from.bubble().name(),
-            state = to.bubble().name(), ?event, duration_ms = duration.as_millis(),
-            closed = to == State::Closed, "Voice state transition");
+        let request_id = &self.request_id;
+        let from = from.bubble().name();
+        let state = to.bubble().name();
+        let duration_ms = duration.as_millis();
+        let closed = to == State::Closed;
+        match event {
+            Event::Failed(category) => tracing::warn!(%request_id, from, state, ?category,
+                duration_ms, closed, "Voice state transition"),
+            _ => tracing::info!(%request_id, from, state, ?event, duration_ms, closed,
+                "Voice state transition"),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_failures_map_to_categories() {
+        for (failure, category) in [
+            (SttFailure::Transport, Failure::NetworkOrTimeout),
+            (SttFailure::Timeout, Failure::NetworkOrTimeout),
+            (SttFailure::HttpStatus(429), Failure::RateLimited),
+            (SttFailure::HttpStatus(401), Failure::KeyRejected),
+            (SttFailure::HttpStatus(403), Failure::KeyRejected),
+            (SttFailure::EmptyTranscript, Failure::NoSpeech),
+        ] {
+            assert_eq!(Failure::from(failure), category);
+        }
+        assert_eq!(
+            Failure::from(GroqSetupError::MissingKey),
+            Failure::KeyMissing
+        );
+        assert_eq!(
+            Failure::from(GroqSetupError::InvalidKey),
+            Failure::KeyRejected
+        );
+    }
 
     #[test]
     fn wait_expires_without_an_event() {

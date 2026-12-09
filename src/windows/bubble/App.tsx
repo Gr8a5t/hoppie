@@ -9,7 +9,7 @@ function closeBubble() {
   return getCurrentWindow().close();
 }
 
-type BubbleState = "idle" | "listening" | "thinking" | "speaking";
+type BubbleState = "idle" | "listening" | "thinking" | "speaking" | "error";
 type BubbleMode = "normal" | "move";
 const IDLE_HOP_INTERVAL_MS = 10_000;
 
@@ -20,7 +20,7 @@ export default function App() {
   const [revealed, setRevealed] = useState(false);
   const [motionAllowed, setMotionAllowed] = useState(false);
   const [movingState, setMovingState] = useState<BubbleState | null>(null);
-  const canAnimate = revealed && motionAllowed && mode === "normal";
+  const canAnimate = revealed && motionAllowed && mode === "normal" && state !== "error";
 
   useEffect(() => {
     const mascotImage = image.current;

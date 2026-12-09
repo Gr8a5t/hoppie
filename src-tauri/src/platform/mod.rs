@@ -2,15 +2,56 @@
 mod linux;
 #[cfg(all(debug_assertions, target_os = "linux"))]
 pub(crate) use linux::display_transcript;
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use linux::spawn_recorder;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{
-    ControlSocket, RuntimeSocket, connect_ui_socket, lock_daemon, open_recorder,
-    send_control_command, ui_socket_path,
+    ControlSocket, RecorderOutput, RuntimeSocket, connect_ui_socket, lock_daemon,
+    recorder_commands, send_control_command, spawn_recorder, ui_socket_path,
 };
 
 use std::{env, io, path::PathBuf, process::Command};
+
+pub(crate) fn child_environment(command: &mut Command) {
+    const ALLOWED: &[&str] = &[
+        "PATH",
+        "HOME",
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "XDG_RUNTIME_DIR",
+        "XDG_SESSION_TYPE",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "GDK_BACKEND",
+        "PIPEWIRE_RUNTIME_DIR",
+        "PIPEWIRE_REMOTE",
+        "PULSE_SERVER",
+        #[cfg(windows)]
+        "SystemRoot",
+        #[cfg(windows)]
+        "USERPROFILE",
+        #[cfg(windows)]
+        "APPDATA",
+        #[cfg(windows)]
+        "LOCALAPPDATA",
+        #[cfg(windows)]
+        "TEMP",
+    ];
+
+    command.env_clear();
+    for &name in ALLOWED {
+        if let Some(value) = env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UiBackend {
@@ -117,6 +158,32 @@ pub(crate) fn state_home() -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn child_environment_keeps_parent_secrets_out() {
+        const SENTINEL: &str = "HOPPIE_TEST_SENTINEL_SECRET";
+        const VALUE: &str = "test-only-value";
+        if env::var_os(SENTINEL).as_deref() == Some(VALUE.as_ref()) {
+            let mut child = Command::new("/bin/sh");
+            child_environment(&mut child);
+            child.args(["-c", "test -z \"${HOPPIE_TEST_SENTINEL_SECRET+x}\""]);
+            assert!(child.status().unwrap().success());
+        } else {
+            // Set the sentinel in a subprocess so the parallel test harness's env stays intact.
+            let case = concat!(
+                module_path!(),
+                "::child_environment_keeps_parent_secrets_out"
+            );
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", case.split_once("::").unwrap().1])
+                .env(SENTINEL, VALUE)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
+    }
 
     #[test]
     fn chooses_ui_backend_for_the_desktop_session() {

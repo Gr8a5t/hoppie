@@ -32,6 +32,7 @@ pub(crate) enum BubbleState {
     Listening,
     Thinking,
     Speaking,
+    Error,
 }
 
 impl BubbleState {
@@ -41,6 +42,7 @@ impl BubbleState {
             Self::Listening => "listening",
             Self::Thinking => "thinking",
             Self::Speaking => "speaking",
+            Self::Error => "error",
         }
     }
 }

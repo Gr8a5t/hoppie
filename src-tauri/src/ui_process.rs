@@ -11,7 +11,7 @@ use std::{
 use crate::{
     bubble_move::{BubbleMode, BubbleMove},
     bubble_position::PositionStore,
-    config::{fake_voice, groq_stt::API_KEY_ENV},
+    config::fake_voice,
     events::BubbleState,
     ui_channel::{STATE_CHANNEL_ENV, StateChannel, StateSource},
     voice::{VoicePipeline, VoiceTurn},
@@ -360,8 +360,7 @@ impl UiSupervisor {
         #[cfg(target_os = "linux")] voice: Option<VoiceTurn>,
     ) -> io::Result<()> {
         let mut command = Command::new(env::current_exe()?);
-        #[cfg(target_os = "linux")]
-        command.env_remove(API_KEY_ENV);
+        platform::child_environment(&mut command);
         let started = Instant::now();
         backend.configure(&mut command);
         #[cfg(target_os = "linux")]

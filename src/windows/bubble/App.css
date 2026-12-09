@@ -71,6 +71,12 @@ body,
   --ring-opacity: 0.68;
 }
 
+.bubble[data-state="error"] .bubble-ring {
+  border: 4px dashed #eb8a27;
+  outline: 2px solid #40250d;
+  opacity: 1;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .bubble.is-moving[data-state="idle"] .bubble-mascot {
     animation: mascot-hop 800ms ease-in-out;

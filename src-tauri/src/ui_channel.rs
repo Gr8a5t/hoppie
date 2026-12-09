@@ -167,7 +167,7 @@ impl BubbleState {
             Self::Idle => Self::Listening,
             Self::Listening => Self::Thinking,
             Self::Thinking => Self::Speaking,
-            Self::Speaking => Self::Idle,
+            Self::Speaking | Self::Error => Self::Idle,
         }
     }
 }
@@ -249,6 +249,7 @@ fn parse_message(payload: &[u8]) -> Option<UiMessage> {
         ("\"state\"", "\"listening\"") => Some(UiMessage::State(BubbleState::Listening)),
         ("\"state\"", "\"thinking\"") => Some(UiMessage::State(BubbleState::Thinking)),
         ("\"state\"", "\"speaking\"") => Some(UiMessage::State(BubbleState::Speaking)),
+        ("\"state\"", "\"error\"") => Some(UiMessage::State(BubbleState::Error)),
         ("\"mode\"", "\"move\"") => Some(UiMessage::Mode(BubbleMode::Move)),
         ("\"mode\"", "\"normal\"") => Some(UiMessage::Mode(BubbleMode::Normal)),
         _ => None,
@@ -266,7 +267,7 @@ mod tests {
     #[test]
     fn accepts_only_known_states_and_modes_in_single_field_frames() {
         use BubbleState::*;
-        for state in [Idle, Listening, Thinking, Speaking] {
+        for state in [Idle, Listening, Thinking, Speaking, Error] {
             let frame = format!(" {{ \"state\" : \"{}\" }}\r", state.name());
             assert_eq!(
                 parse_message(frame.as_bytes()),

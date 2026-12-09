@@ -58,6 +58,8 @@ Goal: you talk, Hoppie answers.
 - [x] **2.1c Memory and agent design.** Record the memory tiers, tool result delivery, confirmations, and the authorization check. [Memory design](docs/decisions/memory-design.md) · [Agent plumbing](docs/decisions/agent-plumbing.md)
 - [x] **2.2 Mic capture.** Opt-in recording with silence detection and recorder cleanup. Verified on GNOME Wayland, including Esc and tray Quit during capture. [Decision and measurements](docs/decisions/mic-capture.md)
 - [x] **2.3 Groq STT.** Opt-in, cancellable transcription with `whisper-large-v3-turbo`. Verified a full turn on GNOME Wayland with the XWayland bubble and generated speech. [Decision and verification](docs/decisions/groq-stt.md)
+- [x] **2.3b Voice safety and error feedback.** Allowlist child environments, scan the frontend bundle, reject short or saturated input, recover and clean up recorders, and show a static error ring for two seconds. [HTTP client decision](docs/decisions/http-client.md)
+  - Passed 51 Rust tests and the bundle scan. A release XWayland run with saturated PCM emitted `error` for 2,000 ms and exited with code 0. Release idle PSS was 44.87 MB, 7.08 MB above the target.
 - [ ] **2.4 LLM provider.**
 - [ ] **2.5 Groq TTS provider, sentence splitting and playback.**
 - [ ] **2.6 Streaming and latency tuning.**

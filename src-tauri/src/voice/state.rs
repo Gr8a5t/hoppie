@@ -1,14 +1,24 @@
 use crate::events::BubbleState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    NetworkOrTimeout,
+    RateLimited,
+    KeyRejected,
+    KeyMissing,
+    NoSpeech,
+    MicInputSaturated,
+    RecordingFailed,
+    TranscriptionFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Summon,
     StageComplete,
     UiClosed,
     MoveRequested,
-    NoSpeech,
-    RecordingFailed,
-    TranscriptionFailed,
+    Failed(Failure),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +28,7 @@ pub(super) enum State {
     Thinking,
     Speaking,
     Idle,
+    Error,
 }
 
 impl State {
@@ -27,6 +38,7 @@ impl State {
             Self::Listening => BubbleState::Listening,
             Self::Thinking => BubbleState::Thinking,
             Self::Speaking => BubbleState::Speaking,
+            Self::Error => BubbleState::Error,
         }
     }
 }
@@ -36,12 +48,13 @@ pub(super) fn next_state(state: State, event: Event) -> State {
     use State::*;
 
     match (state, event) {
-        (_, UiClosed | MoveRequested | NoSpeech | RecordingFailed | TranscriptionFailed) => Closed,
+        (_, UiClosed | MoveRequested) => Closed,
+        (_, Failed(_)) => Error,
         (Closed, Summon) => Listening,
         (Listening, Summon | StageComplete) => Thinking,
         (Thinking, StageComplete) => Speaking,
         (Speaking, StageComplete) => Idle,
-        (Thinking | Speaking, Summon) | (Idle, Summon | StageComplete) => Closed,
+        (Thinking | Speaking, Summon) | (Idle | Error, Summon | StageComplete) => Closed,
         (Closed, StageComplete) => Closed,
     }
 }
@@ -82,7 +95,7 @@ mod tests {
 
     #[test]
     fn ui_exit_resets_any_turn_to_idle() {
-        for state in [Listening, Thinking, Speaking, Idle] {
+        for state in [Listening, Thinking, Speaking, Idle, Error] {
             let closed = next_state(state, UiClosed);
             assert_eq!(closed, Closed);
             assert_eq!(closed.bubble(), BubbleState::Idle);
@@ -94,5 +107,12 @@ mod tests {
         let first = next_state(Closed, Summon);
         assert_eq!(first, Listening);
         assert_eq!(next_state(first, Summon), Thinking);
+    }
+
+    #[test]
+    fn a_failure_shows_error_then_closes() {
+        let state = next_state(Listening, Failed(Failure::NoSpeech));
+        assert_eq!(state.bubble(), BubbleState::Error);
+        assert_eq!(next_state(state, StageComplete), Closed);
     }
 }

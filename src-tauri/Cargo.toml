@@ -27,7 +27,7 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 tracing-appender = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["multipart", "native-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["multipart", "native-tls-no-alpn"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

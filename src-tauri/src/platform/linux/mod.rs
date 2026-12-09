@@ -1,8 +1,6 @@
 mod microphone;
 
-pub(crate) use microphone::open_recorder;
-#[cfg(test)]
-pub(crate) use microphone::spawn_recorder;
+pub(crate) use microphone::{RecorderOutput, recorder_commands, spawn_recorder};
 
 use std::{
     env,
